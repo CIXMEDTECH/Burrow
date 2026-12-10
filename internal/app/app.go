@@ -35,7 +35,7 @@ import (
 // Version of Burrow. Releases are made from this value: merging a new
 // version into main publishes it (see .github/workflows/docker.yml). Edge
 // and test builds pass a longer version such as 0.1.1-edge.abc1234.
-var Version = "0.1.0"
+var Version = "0.1.1"
 
 // Addrs are the listen addresses. The defaults match docker-compose.yml.
 type Addrs struct {

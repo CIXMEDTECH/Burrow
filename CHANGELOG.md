@@ -1,6 +1,26 @@
 # Changelog
 
-All notable changes to Burrow are listed here. Versions follow [Semantic Versioning](https://semver.org/); release images are published as `ghcr.io/OWNER/burrow:<version>`.
+All notable changes to Burrow are listed here. Versions follow [Semantic Versioning](https://semver.org/); release images are published as `ghcr.io/cixmedtech/burrow:<version>`.
+
+## 0.1.1 (2026-12-10)
+
+### IPv6
+
+- Sending over IPv6 is now a setting ("用 IPv6 发信"), off by default: Burrow sends over IPv4 only unless it is on. It can only be switched on after Burrow has checked that the IPv6 address it sends from has a PTR naming the mail host, that the mail host's AAAA record contains it, and that outgoing port 25 works over IPv6.
+- Server check: IPv6 reverse DNS, incoming ports over IPv6, outgoing port 25 over IPv6, and whether the container itself has IPv6. Port 465 is now checked as well.
+- The IPv6 PTR is listed with the DNS records, and becomes required while sending over IPv6.
+- Warning in the logs and on the overview page when mail servers connect from Docker's gateway or another private address, which means the container has no IPv6 and the real client addresses are hidden.
+- Mail from such hidden clients that fails a DMARC `reject` policy goes to Junk instead of being rejected, since SPF couldn't be checked for it.
+- README: how to give the container IPv6 (`enable_ipv6` in Compose on Docker 27 or newer, or `network_mode: host`).
+
+### Fixes
+
+- A manually entered IPv6 address is no longer cleared when the server check can't detect IPv6 from inside the container.
+
+### Releases
+
+- New branch scheme: development on `edge`, releases on `main`. Pushes to `edge` publish the `edge` image.
+- Merging into `main` publishes the version from `internal/app/app.go` as `x.y.z`, `x.y` and `latest` (and `x` from 1.0 on), creates the git tag and a GitHub Release with the notes from this changelog. A commit on `main` without a new version only gets a `sha-` tag and a warning.
 
 ## 0.1.0 (2026-12-10)
 

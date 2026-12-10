@@ -2,7 +2,7 @@
 
 Burrow is an open-source, self-hosted mail server that you deploy with Docker and set up entirely in a web wizard.
 
-> **Version 0.1.0**, the first release. See the [changelog](CHANGELOG.md). Burrow is new and has seen little production use yet, so try it on a spare domain first.
+> **Version 0.1.1.** See the [changelog](CHANGELOG.md). Burrow is new and has seen little production use yet, so try it on a spare domain first.
 
 [中文说明](#中文说明)
 
