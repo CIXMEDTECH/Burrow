@@ -1,0 +1,122 @@
+@import "tailwindcss";
+
+/* Design tokens from docs/UI.md section 2. */
+@theme {
+  --color-accent: #3291ff;
+  --color-accent-strong: #1a73e0; /* small blue text: 4.59:1 on white */
+  --color-label: #1d1d1f;
+  --color-label-2: #5c5c62; /* secondary text, 6.2:1 on white */
+  --color-label-3: #86868b; /* placeholders only */
+  --color-page: #efeff4;
+  --color-surface: #ffffff;
+  --color-fill: #f2f2f7;
+  --color-separator: rgb(60 60 67 / 0.16);
+
+  /* Status colours always come with an icon and a label. */
+  --color-good: #0aac23;
+  --color-good-text: #006c10;
+  --color-warning: #fbb315;
+  --color-warning-text: #8a5300;
+  --color-critical: #dc3c3d;
+  --color-critical-text: #b42324;
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  color: var(--color-label);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  /* A quiet light field so the glass layer has something to refract. */
+  background:
+    radial-gradient(1200px 700px at 12% -10%, #dbe9ff 0%, transparent 60%),
+    radial-gradient(900px 600px at 110% 10%, #e9e3ff 0%, transparent 55%),
+    var(--color-page);
+  background-attachment: fixed;
+}
+
+/* ---- Liquid Glass material (functional layer only, see UI.md section 3) ---- */
+.glass {
+  background: rgb(255 255 255 / 0.58);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid rgb(255 255 255 / 0.75);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.9),
+    inset 0 -1px 0 rgb(0 0 0 / 0.03),
+    0 1px 2px rgb(0 0 0 / 0.06),
+    0 10px 30px rgb(0 0 0 / 0.08);
+}
+/* On flat backgrounds clear glass turns into a grey pill: tint it. */
+.glass-tinted {
+  background: rgb(246 246 250 / 0.82);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  backdrop-filter: blur(18px) saturate(160%);
+  border: 1px solid rgb(255 255 255 / 0.8);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.95),
+    0 1px 2px rgb(0 0 0 / 0.05);
+}
+@media (prefers-reduced-transparency: reduce) {
+  .glass,
+  .glass-tinted {
+    background: #f7f7fa;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+@media (prefers-contrast: more) {
+  .glass,
+  .glass-tinted {
+    background: #ffffff;
+    border-color: rgb(0 0 0 / 0.45);
+  }
+}
+
+/* Scroll edge effect: content fades under the top bar instead of a solid strip. */
+.scroll-edge {
+  mask-image: linear-gradient(to bottom, transparent 0, #000 24px);
+}
+
+:focus-visible {
+  outline: 3px solid rgb(50 145 255 / 0.55);
+  outline-offset: 2px;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes burrow-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes burrow-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.animate-in {
+  animation: burrow-fade-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-in {
+    animation: none;
+  }
+}

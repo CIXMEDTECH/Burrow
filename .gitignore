@@ -1,0 +1,55 @@
+# Go build output
+/bin/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.*
+
+# Go workspace
+go.work
+go.work.sum
+
+# Frontend (admin UI). web/dist is built by `npm run build` and embedded
+# into the Go binary; keep the placeholder so `go build` works without it.
+node_modules/
+web/dist/*
+!web/dist/.gitkeep
+.vite/
+*.tsbuildinfo
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Local data, mail storage and databases
+/data/
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# TLS certificates and keys
+/certs/
+*.pem
+*.key
+*.crt
+acme.json
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db

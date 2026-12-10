@@ -1,0 +1,8 @@
+.git
+data
+**/node_modules
+web/dist/assets
+web/dist/index.html
+web/dist/favicon.svg
+*.tsbuildinfo
+docs

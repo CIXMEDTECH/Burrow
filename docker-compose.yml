@@ -1,0 +1,19 @@
+# Burrow needs nothing else here: domain, hostnames, certificates, database
+# and accounts are all set up in the web wizard and stored in ./data.
+#
+# Start:            docker compose up -d --build
+# Setup link:       docker compose logs burrow
+services:
+  burrow:
+    image: burrow:latest
+    build: .
+    restart: unless-stopped
+    ports:
+      - "25:25"     # incoming mail from other servers
+      - "80:80"     # certificates (Let's Encrypt) and redirect to HTTPS
+      - "443:443"   # admin console
+      - "465:465"   # sending from mail apps (SSL/TLS)
+      - "587:587"   # sending from mail apps (STARTTLS)
+      - "993:993"   # reading mail from mail apps (IMAP)
+    volumes:
+      - ./data:/data
