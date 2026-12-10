@@ -13,7 +13,8 @@ RUN npm run build
 FROM --platform=$BUILDPLATFORM golang:1.26 AS build
 ARG TARGETOS
 ARG TARGETARCH
-# Empty keeps the version from internal/app; CI passes the git tag.
+# Empty keeps the version from internal/app; CI passes the version it
+# publishes (e.g. 0.1.1, or 0.1.1-edge.abc1234 for edge builds).
 ARG VERSION=
 WORKDIR /src
 COPY go.mod go.sum ./

@@ -32,8 +32,9 @@ import (
 	"burrow/internal/util"
 )
 
-// Version of Burrow. Release images override it with the git tag they
-// were built from (see Dockerfile and .github/workflows/docker.yml).
+// Version of Burrow. Releases are made from this value: merging a new
+// version into main publishes it (see .github/workflows/docker.yml). Edge
+// and test builds pass a longer version such as 0.1.1-edge.abc1234.
 var Version = "0.1.0"
 
 // Addrs are the listen addresses. The defaults match docker-compose.yml.

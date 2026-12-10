@@ -52,10 +52,16 @@ By default Burrow uses two host names: `mail.example.com` for mail (MX, SMTP, IM
 Images for amd64 and arm64 are built by GitHub Actions and published to GitHub Container Registry. To use one instead of building locally, replace the `image:` and `build:` lines in `docker-compose.yml` with:
 
 ```yaml
-    image: ghcr.io/OWNER/burrow:latest   # or a fixed version such as 0.1.0
+    image: ghcr.io/cixmedtech/burrow:latest   # or a fixed version such as 0.1.1
 ```
 
-`latest` is the newest stable release, `beta` the newest pre-release, `main` the current development state.
+| Tag | What it is |
+| --- | --- |
+| `latest` | The newest release |
+| `0.1.1`, `0.1` | A fixed release, or the newest patch of a minor version (from 1.0 on there is also a major tag such as `1`) |
+| `edge` | The newest development build from the `edge` branch, not for production |
+| `beta` | The newest pre-release, when there is one |
+| `sha-abc1234` | The build of one commit |
 
 ## Web console behind Cloudflare or a reverse proxy
 
@@ -197,6 +203,16 @@ The environment variables above exist for development only; the Docker image nee
 | `internal/web`, `internal/app` | HTTP API and wiring |
 | `web/` | React admin console (Liquid Glass style, see [docs/UI.md](docs/UI.md)) |
 
+## Releases
+
+Development happens on the `edge` branch; `main` holds releases.
+
+1. Work on `edge`. Every push builds the `edge` image.
+2. To release, set `Version` in `internal/app/app.go` and add a `## x.y.z` section to `CHANGELOG.md` on `edge`.
+3. Open a pull request from `edge` to `main` and merge it. The build on `main` reads the version, publishes `x.y.z`, `x.y` and `latest`, and creates the git tag `vx.y.z` with a GitHub Release whose notes come from the changelog.
+
+If `main` gets a new commit without a new version, the image is only tagged `sha-…` and the run shows a warning. Pushing a tag such as `v1.2.3` by hand also still publishes that version. Pull requests build on a GitHub-hosted runner without pushing; pushes to `edge` and `main` build on a self-hosted runner with the labels `self-hosted`, `Linux`, `X64`, so one needs to be registered for the repository (or change `runs-on` in `.github/workflows/docker.yml` to `ubuntu-latest`).
+
 ## Docs
 
 - [Feature plan](docs/FEATURES.md): features by release, the web setup wizard and the minimal docker-compose.yml
@@ -216,7 +232,7 @@ IPv6：只有 IPv4 也完全可以用。服务器有 IPv6 的话，在向导或�
 
 网页后台可以直接访问（默认），也可以放在 Cloudflare（橙色云朵）或你自己的 Nginx/Caddy 后面，在向导的“网页后台的访问方式”或后台设置里选择，详见上面的 “Web console behind Cloudflare or a reverse proxy”。邮件主机名永远不能经过代理。
 
-镜像由 GitHub Actions 自动构建（amd64 和 arm64），推送到 GitHub Container Registry。打一个 `v1.2.3` 这样的 git 标签就会发布对应版本和 `latest`。
+镜像由 GitHub Actions 自动构建（amd64 和 arm64），推送到 GitHub Container Registry（`ghcr.io/cixmedtech/burrow`）。日常开发在 `edge` 分支，每次推送都会更新 `edge` 镜像。发版时在 `edge` 上改好 `internal/app/app.go` 里的 `Version` 和 `CHANGELOG.md`，再从 `edge` 向 `main` 提 PR 并合并，`main` 的构建会自动发布 `0.1.1`、`0.1`、`latest` 这几个标签，并创建 git 标签 `v0.1.1` 和 GitHub Release。手动推 `v1.2.3` 这样的 git 标签也照样能发布。
 
 ## License
 

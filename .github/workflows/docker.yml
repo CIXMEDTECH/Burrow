@@ -1,27 +1,38 @@
 name: Build and publish Docker image
 
+# Branches and image tags:
+#   push to edge         -> edge, sha-abc1234            (latest development build)
+#   push / merge to main -> 0.1.1, 0.1, latest, sha-...  (a release; also creates
+#                           git tag v0.1.1 and a GitHub Release)
+#   push tag v1.2.3      -> 1.2.3, 1.2, 1, latest        (manual release, still works)
+#   pull request         -> pr-12                        (built, not pushed)
+#
+# The version comes from `Version` in internal/app/app.go, so a release is:
+# bump it (and CHANGELOG.md) on edge, then merge edge into main. If main is
+# pushed again without a new version, the image only gets a sha- tag and the
+# run shows a warning; the release tags stay where they are.
+
 on:
   push:
     branches:
       - main
-      - master
-      - develop
+      - edge
     tags:
       - "v*"
   pull_request:
+    branches:
+      - main
+      - edge
   workflow_dispatch:
 
 concurrency:
   group: docker-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Never cancel a release build half way.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
 
 permissions:
   contents: read
   packages: write
-
-env:
-  REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
 
 jobs:
   build:
@@ -29,10 +40,73 @@ jobs:
     # Pull requests can come from forks, so they build (without pushing) on
     # a GitHub-hosted runner and never run outside code on the self-hosted one.
     runs-on: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    outputs:
+      release: ${{ steps.version.outputs.release }}
+      release_version: ${{ steps.version.outputs.release_version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
+
+      - name: Work out the version
+        id: version
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          version=$(sed -nE 's/^var Version = "([^"]+)".*/\1/p' internal/app/app.go)
+          if [ -z "$version" ]; then
+            echo "::error file=internal/app/app.go::Could not find 'var Version = \"...\"'"
+            exit 1
+          fi
+          short=${GITHUB_SHA::7}
+          release_version=""
+          case "$GITHUB_REF" in
+            refs/heads/main)
+              # Release this version unless another commit already did.
+              tagged=$(git ls-remote --tags origin | awk -v t="refs/tags/v$version" '$2 == t || $2 == t "^{}" { c = $1 } END { print c }')
+              if [ -z "$tagged" ] || [ "$tagged" = "$GITHUB_SHA" ]; then
+                release_version=$version
+                build=$version
+              else
+                echo "::warning title=Version not bumped::v$version was already released from ${tagged::7}. Bump Version in internal/app/app.go and add it to CHANGELOG.md to publish a new release. This image is only tagged sha-$short."
+                build="$version-main.$short"
+              fi
+              ;;
+            refs/heads/edge)
+              build="$version-edge.$short"
+              ;;
+            refs/tags/v*)
+              release_version=${GITHUB_REF#refs/tags/v}
+              build=$release_version
+              if [ "$release_version" != "$version" ]; then
+                echo "::warning title=Tag and source differ::Tag v$release_version, but internal/app/app.go says $version. The image reports $release_version."
+              fi
+              ;;
+            *)
+              if [ -n "$PR_NUMBER" ]; then
+                build="$version-pr.$PR_NUMBER"
+              else
+                build="$version-dev.$short"
+              fi
+              ;;
+          esac
+          if [ -n "$release_version" ] && ! grep -qE "^## \[?$release_version\]?( |$)" CHANGELOG.md; then
+            echo "::warning file=CHANGELOG.md::CHANGELOG.md has no '## $release_version' section, so the GitHub Release will have no notes."
+          fi
+          prerelease=false
+          case "$release_version" in *-*) prerelease=true ;; esac
+          major=${release_version%%.*}
+          {
+            echo "build=$build"
+            echo "release=$([ -n "$release_version" ] && echo true || echo false)"
+            echo "release_version=$release_version"
+            echo "prerelease=$prerelease"
+            echo "stable_major=$([ -n "$release_version" ] && [ "$prerelease" = false ] && [ "$major" != 0 ] && echo true || echo false)"
+            echo "image=ghcr.io/${GITHUB_REPOSITORY,,}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Version $version, image version $build, release: ${release_version:-no}"
 
       # No QEMU needed: the Dockerfile builds the UI and cross-compiles Go
       # on the runner's own platform, and the final stage runs nothing.
@@ -43,31 +117,28 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: docker/login-action@v4
         with:
-          registry: ${{ env.REGISTRY }}
+          registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Versions come from git tags, so releasing is `git tag v1.2.3 && git push --tags`:
-      #   v1.2.3        -> 1.2.3, 1.2, 1, latest
-      #   v1.3.0-beta.1 -> 1.3.0-beta.1, beta
-      #   push to main  -> main, sha-abc1234
-      #   pull request  -> pr-12 (built, not pushed)
       - name: Generate image tags and labels
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ steps.version.outputs.image }}
           flavor: |
             latest=false
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-') }}
-            type=raw,value=beta,enable=${{ startsWith(github.ref, 'refs/tags/v') && contains(github.ref, '-') }}
-            type=ref,event=branch
+            type=semver,pattern={{version}},value=${{ steps.version.outputs.release_version }},enable=${{ steps.version.outputs.release == 'true' }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ steps.version.outputs.release_version }},enable=${{ steps.version.outputs.release == 'true' && steps.version.outputs.prerelease == 'false' }}
+            type=semver,pattern={{major}},value=${{ steps.version.outputs.release_version }},enable=${{ steps.version.outputs.stable_major == 'true' }}
+            type=raw,value=latest,enable=${{ steps.version.outputs.release == 'true' && steps.version.outputs.prerelease == 'false' }}
+            type=raw,value=beta,enable=${{ steps.version.outputs.prerelease == 'true' }}
+            type=raw,value=edge,enable=${{ github.ref == 'refs/heads/edge' }}
             type=ref,event=pr
-            type=sha,prefix=sha-
+            type=sha,prefix=sha-,enable=${{ github.event_name != 'pull_request' }}
+          labels: |
+            org.opencontainers.image.version=${{ steps.version.outputs.build }}
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v7
@@ -76,9 +147,44 @@ jobs:
           file: ./Dockerfile
           platforms: linux/amd64,linux/arm64
           build-args: |
-            VERSION=${{ steps.meta.outputs.version }}
+            VERSION=${{ steps.version.outputs.build }}
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  release:
+    name: Create GitHub Release
+    needs: build
+    if: needs.build.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Create tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.release_version }}
+          PRERELEASE: ${{ needs.build.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "Release v$VERSION already exists."
+            exit 0
+          fi
+          # Notes: the CHANGELOG.md section for this version.
+          awk -v v="$VERSION" '
+            /^## / { if (found) exit; if ($2 == v || $2 == "[" v "]") { found = 1; next } }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          printf '\n---\n\nDocker image: `%s:%s`\n' "$image" "$VERSION" >> notes.md
+          args=(--title "Burrow $VERSION" --notes-file notes.md --target "$GITHUB_SHA")
+          if [ "$PRERELEASE" = true ]; then
+            args+=(--prerelease)
+          fi
+          gh release create "v$VERSION" "${args[@]}"
