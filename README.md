@@ -63,6 +63,12 @@ Images for amd64 and arm64 are built by GitHub Actions and published to GitHub C
 | `beta` | The newest pre-release, when there is one |
 | `sha-abc1234` | The build of one commit |
 
+## Cloudflare API token
+
+If your domain's DNS is at Cloudflare, a token lets Burrow write all DNS records with one click and get certificates by DNS validation, which needs neither port 80 nor 443. Create it under "API Tokens" with the "Edit zone DNS" template and your domain as the zone resource (adding "Zone → Zone → Read" doesn't hurt). User tokens and account-owned tokens (starting with `cfat_`) both work; Burrow only needs the token, not the account ID.
+
+With a token, certificates are validated through DNS only. Without one, Let's Encrypt connects to port 80 (and to 443, except behind your own reverse proxy). Certificates are only requested once the wizard reaches the certificate step, so DNS records and the token can be in place first.
+
 ## Web console behind Cloudflare or a reverse proxy
 
 How browsers reach the admin console is a choice in the wizard ("网页后台的访问方式") and in the settings. It only affects the console: mail ports always connect directly, and the mail host name (`mail.example.com`) must never go through a proxy or Cloudflare's orange cloud.
@@ -88,7 +94,7 @@ The visitor's real address matters: brute-force protection bans by address, so w
       - "127.0.0.1:8080:80"
 ```
 
-Burrow still needs a certificate for the mail host name. Either add a Cloudflare API token (DNS validation), or let the proxy pass Let's Encrypt's HTTP challenge for the mail host through. An Nginx example:
+Burrow still needs a certificate for the mail host name. Either add a Cloudflare API token (DNS validation, easiest), or let the proxy pass Let's Encrypt's HTTP challenge for the mail host through. Port 443 belongs to your proxy, so in this mode Burrow never uses the TLS-ALPN challenge. An Nginx example:
 
 ```nginx
 server {
@@ -116,6 +122,8 @@ server {
 ```
 
 The default trusted proxy list covers localhost and private networks, which includes Docker's own network, so it rarely needs changing.
+
+**Cloudflare in front of your own proxy** (orange cloud → Nginx → Burrow): choose "own reverse proxy" and turn on "代理前面还有 Cloudflare". This adds the word `cloudflare` to the trusted list, which stands for Cloudflare's address ranges, so Burrow looks past Cloudflare's edge to the visitor's address. Don't choose the Cloudflare mode in this setup: there Burrow expects Cloudflare to connect to it directly.
 
 ## Ports
 

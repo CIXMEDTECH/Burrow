@@ -35,6 +35,7 @@ type Status struct {
 	Host     string    `json:"host"`
 	State    string    `json:"state"` // none, obtaining, ok, failed
 	Error    string    `json:"error,omitempty"`
+	Hint     string    `json:"hint,omitempty"` // what to do about Error, in plain words
 	NotAfter time.Time `json:"not_after,omitempty"`
 	Issuer   string    `json:"issuer,omitempty"`
 }
@@ -50,6 +51,7 @@ type Manager struct {
 	issuer atomic.Pointer[certmagic.ACMEIssuer]
 
 	mu       sync.Mutex
+	stop     context.CancelFunc // cancels the running obtain attempts
 	managed  []string
 	status   map[string]*Status
 	fallback map[string]*tls.Certificate
@@ -95,15 +97,30 @@ func (m *Manager) configure() {
 	if m.Store.Get(store.KeyACMECA) == "staging" {
 		tmpl.CA = certmagic.LetsEncryptStagingCA
 	}
-	if tok := m.Store.Get(store.KeyCFToken); tok != "" {
-		tmpl.DNS01Solver = &certmagic.DNS01Solver{DNSManager: certmagic.DNSManager{
-			DNSProvider: &cloudflare.Provider{APIToken: tok},
-		}}
-	}
+	applyChallenges(&tmpl, m.Store.Get(store.KeyCFToken), m.Store.ProxyMode())
 	issuer := certmagic.NewACMEIssuer(cfg, tmpl)
 	cfg.Issuers = []certmagic.Issuer{issuer}
 	m.cfg.Store(cfg)
 	m.issuer.Store(issuer)
+}
+
+// applyChallenges picks how Let's Encrypt checks that we own a host name.
+// With a Cloudflare token only DNS validation is used (certmagic then
+// turns the other challenges off). Behind the user's own reverse proxy,
+// port 443 belongs to the proxy, so TLS-ALPN can never reach Burrow; only
+// HTTP validation (which the proxy can forward) is left.
+func applyChallenges(tmpl *certmagic.ACMEIssuer, cfToken, proxyMode string) {
+	if cfToken != "" {
+		tmpl.DNS01Solver = &certmagic.DNS01Solver{DNSManager: certmagic.DNSManager{
+			DNSProvider: &cloudflare.Provider{APIToken: cfToken},
+		}}
+		tmpl.DisableHTTPChallenge = true
+		tmpl.DisableTLSALPNChallenge = true
+		return
+	}
+	if proxyMode == store.ProxyCustom {
+		tmpl.DisableTLSALPNChallenge = true
+	}
 }
 
 func (m *Manager) setStatus(host, state, errMsg string) {
@@ -116,6 +133,10 @@ func (m *Manager) setStatus(host, state, errMsg string) {
 	}
 	st.State = state
 	st.Error = errMsg
+	st.Hint = ""
+	if errMsg != "" {
+		st.Hint = Explain(host, errMsg, m.Store.Get(store.KeyCFToken) != "", m.Store.ProxyMode() == store.ProxyCustom)
+	}
 }
 
 func (m *Manager) onEvent(ctx context.Context, event string, data map[string]any) error {
@@ -128,24 +149,38 @@ func (m *Manager) onEvent(ctx context.Context, event string, data map[string]any
 		m.Events.Info("tls", "已获得 %s 的证书", id)
 	case "cert_failed":
 		msg := fmt.Sprint(data["error"])
+		if ctx.Err() != nil || strings.Contains(msg, context.Canceled.Error()) {
+			// An attempt we stopped because the settings changed.
+			return nil
+		}
 		m.setStatus(id, "failed", msg)
-		m.Events.Detail("error", "tls", "申请 "+id+" 的证书失败", msg)
+		title := "申请 " + id + " 的证书失败"
+		if h := m.HostStatus(id).Hint; h != "" {
+			title += "：" + h
+		}
+		m.Events.Detail("error", "tls", title, msg)
 	}
 	return nil
 }
 
-// Reconfigure rebuilds the ACME settings (after CA or DNS token change)
-// and re-manages the current hostnames.
-func (m *Manager) Reconfigure(ctx context.Context) {
+// Reconfigure rebuilds the ACME settings (after a change of CA, DNS token
+// or access mode) and starts over for hosts, or for the current host
+// names if hosts is nil. Attempts still running with the old settings are
+// stopped, so they can't keep failing with a challenge that no longer
+// applies.
+func (m *Manager) Reconfigure(ctx context.Context, hosts []string) {
 	m.configure()
 	m.mu.Lock()
-	hosts := append([]string{}, m.managed...)
+	if hosts == nil {
+		hosts = append([]string{}, m.managed...)
+	}
 	m.managed = nil
 	m.mu.Unlock()
 	m.Manage(ctx, hosts)
 }
 
-// Manage starts obtaining and renewing certificates for hosts.
+// Manage starts obtaining and renewing certificates for hosts. Nothing
+// happens if hosts are already managed with the current settings.
 func (m *Manager) Manage(ctx context.Context, hosts []string) {
 	var clean []string
 	for _, h := range hosts {
@@ -164,22 +199,36 @@ func (m *Manager) Manage(ctx context.Context, hosts []string) {
 			m.status[h] = &Status{Host: h, State: "obtaining"}
 		}
 	}
-	m.mu.Unlock()
 	if same || len(clean) == 0 || acmeOff {
+		m.mu.Unlock()
 		return
 	}
-	if err := m.cfg.Load().ManageAsync(context.Background(), clean); err != nil {
+	// Stop earlier attempts: certmagic keeps retrying a failed obtain for
+	// up to 30 days with the settings it started with.
+	if m.stop != nil {
+		m.stop()
+	}
+	run, stop := context.WithCancel(context.Background())
+	m.stop = stop
+	for _, h := range clean {
+		if st := m.status[h]; st != nil && st.State == "failed" {
+			st.State, st.Error, st.Hint = "obtaining", "", ""
+		}
+	}
+	m.mu.Unlock()
+	if err := m.cfg.Load().ManageAsync(run, clean); err != nil {
 		m.Events.Error("tls", "证书管理启动失败: %v", err)
 	}
 }
 
-// Retry forces a new attempt for every managed host.
-func (m *Manager) Retry(ctx context.Context) {
+// Stop cancels running attempts (shutdown).
+func (m *Manager) Stop() {
 	m.mu.Lock()
-	hosts := append([]string{}, m.managed...)
-	m.managed = nil
-	m.mu.Unlock()
-	m.Manage(ctx, hosts)
+	defer m.mu.Unlock()
+	if m.stop != nil {
+		m.stop()
+		m.stop = nil
+	}
 }
 
 // Status returns the state of each managed host.

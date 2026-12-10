@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"net/smtp"
 	"strings"
 	"testing"
@@ -37,6 +38,7 @@ func freePort(t *testing.T) string {
 
 type env struct {
 	a     *app.App
+	ws    *web.Server
 	addrs app.Addrs
 }
 
@@ -68,7 +70,7 @@ func start(t *testing.T) *env {
 	if _, err := a.AddDomain(ctx, "example.test"); err != nil {
 		t.Fatal(err)
 	}
-	return &env{a: a, addrs: addrs}
+	return &env{a: a, ws: ws, addrs: addrs}
 }
 
 func (e *env) mailbox(t *testing.T, addr, pw string, role string) *store.Mailbox {
@@ -645,5 +647,69 @@ func TestIPv6Settings(t *testing.T) {
 	hc, _ := ov["hidden_clients"].(map[string]any)
 	if hc == nil || hc["private"] != float64(3) || hc["last_ip"] != "172.18.0.1" {
 		t.Fatalf("hidden_clients: %v", ov["hidden_clients"])
+	}
+}
+
+// Cloudflare account-owned tokens (cfat_) can't use /user/tokens/verify;
+// Burrow must accept them anyway.
+func TestCloudflareAccountToken(t *testing.T) {
+	e := start(t)
+	ctx := context.Background()
+	e.mailbox(t, "root@example.test", "root-password", store.RoleAdmin)
+	e.a.Store.Set(ctx, store.KeySetupDone, "1")
+	var posted int
+	cf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("Authorization") != "Bearer cfat_good" || r.URL.Path == "/client/v4/user/tokens/verify" {
+			w.WriteHeader(http.StatusUnauthorized)
+			io.WriteString(w, `{"success":false,"errors":[{"code":1000,"message":"Invalid API Token"}],"result":null}`)
+			return
+		}
+		switch {
+		case r.URL.Path == "/client/v4/zones":
+			io.WriteString(w, `{"success":true,"errors":[],"result":[{"id":"z1","name":"example.test"}]}`)
+		case r.Method == http.MethodGet:
+			io.WriteString(w, `{"success":true,"errors":[],"result":[]}`)
+		default:
+			posted++
+			io.WriteString(w, `{"success":true,"errors":[],"result":{"id":"r1"}}`)
+		}
+	}))
+	defer cf.Close()
+	e.ws.CloudflareAPI = cf.URL + "/client/v4"
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+	call := func(method, path string, body any) (int, string) {
+		b, _ := json.Marshal(body)
+		req, _ := http.NewRequest(method, "http://"+e.addrs.HTTP+path, bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Burrow-Request", "1")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(data)
+	}
+	if code, body := call("POST", "/api/auth/login", map[string]string{"email": "root@example.test", "password": "root-password"}); code != 200 {
+		t.Fatalf("login: %d %s", code, body)
+	}
+	if code, body := call("PUT", "/api/admin/settings", map[string]string{"cf_token": "cfat_bad"}); code != 400 || !strings.Contains(body, "不接受") {
+		t.Fatalf("bad token: %d %s", code, body)
+	}
+	if e.a.Store.Get(store.KeyCFToken) != "" {
+		t.Fatal("bad token was saved")
+	}
+	if code, body := call("PUT", "/api/admin/settings", map[string]string{"cf_token": " cfat_good "}); code != 200 {
+		t.Fatalf("account token: %d %s", code, body)
+	}
+	if got := e.a.Store.Get(store.KeyCFToken); got != "cfat_good" {
+		t.Fatalf("saved token %q", got)
+	}
+	d, _ := e.a.Store.DomainByName(ctx, "example.test")
+	if code, body := call("POST", fmt.Sprintf("/api/admin/domains/%d/cloudflare", d.ID), map[string]string{}); code != 200 || posted == 0 {
+		t.Fatalf("write DNS records: %d %s (posted %d)", code, body, posted)
 	}
 }

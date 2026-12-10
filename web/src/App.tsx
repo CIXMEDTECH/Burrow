@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router";
 import { Spinner, ToastProvider } from "@/components/glass";
 import { get } from "@/lib/api";
 import { Shell } from "@/pages/Shell";
@@ -27,20 +27,26 @@ export type ServerStatus = {
 
 function Boot() {
   const [status, setStatus] = useState<ServerStatus | null>(null);
-  const nav = useNavigate();
   const loc = useLocation();
   useEffect(() => {
-    get<ServerStatus>("/api/status").then((s) => {
-      setStatus(s);
-      if (!s.setup_done && !loc.pathname.startsWith("/setup")) nav("/setup" + loc.search, { replace: true });
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    get<ServerStatus>("/api/status").then(setStatus);
   }, []);
   if (!status) {
     return (
       <div className="grid h-full place-items-center">
         <Spinner size={24} />
       </div>
+    );
+  }
+  if (!status.setup_done) {
+    // No account exists before the wizard's last step, so there is nothing
+    // to log in to: every address leads to the wizard, which asks for the
+    // one-time setup link unless this tab already has it.
+    return (
+      <Routes>
+        <Route path="/setup" element={<Setup status={status} />} />
+        <Route path="*" element={<Navigate to={"/setup" + loc.search} replace />} />
+      </Routes>
     );
   }
   return (

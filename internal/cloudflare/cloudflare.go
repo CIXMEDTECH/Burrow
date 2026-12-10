@@ -17,17 +17,46 @@ import (
 	"burrow/internal/dnscheck"
 )
 
-const api = "https://api.cloudflare.com/client/v4"
+// DefaultBase is the Cloudflare API endpoint.
+const DefaultBase = "https://api.cloudflare.com/client/v4"
 
-// Client talks to the Cloudflare API with a scoped API token.
+// Client talks to the Cloudflare API with a scoped API token. Both user
+// tokens and account-owned tokens (prefix cfat_) work: Burrow only uses
+// zone endpoints, which accept either, and never needs the account ID.
 type Client struct {
 	Token string
 	HTTP  *http.Client
+	Base  string // API endpoint; DefaultBase if empty (tests)
 }
 
 // New creates a client.
 func New(token string) *Client {
 	return &Client{Token: strings.TrimSpace(token), HTTP: &http.Client{Timeout: 20 * time.Second}}
+}
+
+// APIError is an unsuccessful Cloudflare API response.
+type APIError struct {
+	Status int
+	Codes  []int
+	Msg    string
+}
+
+func (e *APIError) Error() string { return "cloudflare: " + e.Msg }
+
+// Auth reports whether Cloudflare refused the token itself.
+func (e *APIError) Auth() bool {
+	if e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden {
+		return true
+	}
+	for _, c := range e.Codes {
+		switch c {
+		case 1000, 6003, 6111, 9106, 9109, 10000, 10001:
+			// Invalid API token, invalid/missing auth headers,
+			// unauthorized, authentication error.
+			return true
+		}
+	}
+	return false
 }
 
 type envelope struct {
@@ -47,7 +76,11 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 	} else {
 		rd = bytes.NewReader(nil)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, api+path, rd)
+	base := c.Base
+	if base == "" {
+		base = DefaultBase
+	}
+	req, err := http.NewRequestWithContext(ctx, method, base+path, rd)
 	if err != nil {
 		return err
 	}
@@ -60,17 +93,20 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 	defer resp.Body.Close()
 	var env envelope
 	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
-		return fmt.Errorf("cloudflare: HTTP %d", resp.StatusCode)
+		return &APIError{Status: resp.StatusCode, Msg: fmt.Sprintf("HTTP %d", resp.StatusCode)}
 	}
 	if !env.Success {
+		ae := &APIError{Status: resp.StatusCode}
 		var msgs []string
 		for _, e := range env.Errors {
 			msgs = append(msgs, fmt.Sprintf("%s (%d)", e.Message, e.Code))
+			ae.Codes = append(ae.Codes, e.Code)
 		}
 		if len(msgs) == 0 {
 			msgs = append(msgs, fmt.Sprintf("HTTP %d", resp.StatusCode))
 		}
-		return errors.New("cloudflare: " + strings.Join(msgs, "; "))
+		ae.Msg = strings.Join(msgs, "; ")
+		return ae
 	}
 	if out != nil {
 		return json.Unmarshal(env.Result, out)
@@ -78,18 +114,26 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 	return nil
 }
 
-// Verify checks that the token is valid.
-func (c *Client) Verify(ctx context.Context) error {
-	var r struct {
-		Status string `json:"status"`
+// Check makes sure the token can manage the DNS of domain and returns its
+// zone. It deliberately doesn't call a token "verify" endpoint: user tokens
+// verify at /user/tokens/verify, but account-owned tokens only at
+// /accounts/{account_id}/tokens/verify, which would need the account ID.
+// Looking the zone up works for both and is what Burrow needs anyway.
+func (c *Client) Check(ctx context.Context, domain string) (*Zone, error) {
+	switch {
+	case c.Token == "":
+		return nil, errors.New("请填写 Cloudflare API 令牌")
+	case strings.HasPrefix(c.Token, "cfk_"):
+		return nil, errors.New("这是 Global API Key，不是 API 令牌。请在 Cloudflare 的“API 令牌”页面新建一个令牌")
+	case strings.ContainsAny(c.Token, " \t\r\n"):
+		return nil, errors.New("令牌中间有空格或换行，请重新复制")
 	}
-	if err := c.do(ctx, http.MethodGet, "/user/tokens/verify", nil, &r); err != nil {
-		return err
+	z, err := c.FindZone(ctx, domain)
+	var ae *APIError
+	if errors.As(err, &ae) && ae.Auth() {
+		return nil, fmt.Errorf("Cloudflare 不接受这个令牌（%s）。请确认令牌复制完整、没有过期或被停用，并且权限里有“区域 → DNS → 编辑”、区域资源包含 %s。用户令牌和账户令牌（cfat_ 开头）都可以用，不需要账户 ID", ae.Msg, domain)
 	}
-	if r.Status != "active" {
-		return errors.New("cloudflare: token is " + r.Status)
-	}
-	return nil
+	return z, err
 }
 
 // Zone is a Cloudflare zone.
@@ -111,7 +155,7 @@ func (c *Client) FindZone(ctx context.Context, domain string) (*Zone, error) {
 			return &zones[0], nil
 		}
 	}
-	return nil, fmt.Errorf("cloudflare: 这个 token 看不到 %s 所在的域名（zone），请确认 token 有该域名的 DNS 编辑权限", domain)
+	return nil, fmt.Errorf("令牌有效，但看不到 %s 所在的域名。创建令牌时，区域资源要包含这个域名，权限要有“区域 → DNS → 编辑”和“区域 → 区域 → 读取”", domain)
 }
 
 // DNSRecord is a Cloudflare DNS record.

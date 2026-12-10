@@ -28,6 +28,8 @@ import (
 type Server struct {
 	App *app.App
 	ui  fs.FS
+	// CloudflareAPI overrides the Cloudflare API endpoint (tests).
+	CloudflareAPI string
 
 	http, https *http.Server
 }
@@ -101,7 +103,10 @@ func (s *Server) httpHandler(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if st.SetupDone() && web != "" && s.App.TLS.HasCert(web) {
+		// A local proxy that already speaks HTTPS to the browser (with the
+		// access mode not set to it) would bounce the redirect back here
+		// forever; serve the request instead.
+		if st.SetupDone() && web != "" && s.App.TLS.HasCert(web) && !localProxyHTTPS(r) {
 			http.Redirect(w, r, "https://"+web+r.URL.RequestURI(), http.StatusMovedPermanently)
 			return
 		}

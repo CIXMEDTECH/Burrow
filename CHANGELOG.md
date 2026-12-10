@@ -13,6 +13,20 @@ All notable changes to Burrow are listed here. Versions follow [Semantic Version
 - Mail from such hidden clients that fails a DMARC `reject` policy goes to Junk instead of being rejected, since SPF couldn't be checked for it.
 - README: how to give the container IPv6 (`enable_ipv6` in Compose on Docker 27 or newer, or `network_mode: host`).
 
+### Certificates and Cloudflare
+
+- Cloudflare account-owned API tokens (`cfat_…`) are accepted. Burrow used to check tokens at `/user/tokens/verify`, which only knows user tokens, so account tokens were reported as invalid. It now checks that the token can see the domain's zone, which works for both kinds and needs no account ID. A new token entered in the settings is checked before it is saved.
+- With a Cloudflare token, certificates are validated through DNS only. Attempts started before the token was saved are now stopped when the settings change; they used to keep retrying with HTTP or TLS-ALPN validation in the background and show their errors.
+- Behind your own reverse proxy, the TLS-ALPN challenge (port 443) is no longer used.
+- During setup, certificates are only requested from the certificate step on, so early attempts can't use up Let's Encrypt's limit of failed validations.
+- Failed certificates show what to do in plain words (proxy in the way, port closed, DNS record missing, rate limit, Cloudflare permissions), with the raw error folded away.
+
+### Setup
+
+- Cloudflare in front of your own reverse proxy is supported: in "own reverse proxy" mode, a switch adds Cloudflare's ranges (the word `cloudflare`) to the trusted proxies, so the visitor's real address is found behind both. Cloudflare's `CF-Visitor` header also counts as HTTPS.
+- The certificate step no longer asks to "switch to HTTPS" when the browser already uses HTTPS through a proxy Burrow doesn't know about (it used to send you back to the same page); it explains which access mode to pick instead. Plain-HTTP requests that a local proxy forwarded from HTTPS are no longer redirected to HTTPS, which would loop.
+- Before setup is finished, every page leads to the wizard. The login page no longer appears while no account exists; the wizard explains how to get the one-time setup link.
+
 ### Fixes
 
 - A manually entered IPv6 address is no longer cleared when the server check can't detect IPv6 from inside the container.

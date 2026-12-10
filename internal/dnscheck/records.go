@@ -312,6 +312,9 @@ var cloudflareNets = func() []*net.IPNet {
 	return out
 }()
 
+// CloudflareNets returns Cloudflare's proxy address ranges.
+func CloudflareNets() []*net.IPNet { return append([]*net.IPNet(nil), cloudflareNets...) }
+
 // IsCloudflare reports whether ip belongs to Cloudflare's proxy.
 func IsCloudflare(ip net.IP) bool {
 	for _, n := range cloudflareNets {

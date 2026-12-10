@@ -255,9 +255,11 @@ func (s *Server) applyCloudflare(r *http.Request, token, domain string) ([]cloud
 		token = s.App.Store.Get(store.KeyCFToken)
 	}
 	cf := cloudflare.New(token)
-	if err := cf.Verify(ctx); err != nil {
+	cf.Base = s.CloudflareAPI
+	if _, err := cf.Check(ctx, domain); err != nil {
 		return nil, nil, err
 	}
+	token = cf.Token
 	d, err := s.App.Store.DomainByName(ctx, domain)
 	if err != nil {
 		return nil, nil, err
@@ -308,8 +310,8 @@ func (s *Server) handleSetupCertsStart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.App.TLS.Retry(r.Context())
-	s.setStep(r, 4)
+	s.setStep(r, 4) // certificates are only requested from this step on
+	s.App.RetryCerts(r.Context())
 	writeJSON(w, s.certsResponse())
 }
 

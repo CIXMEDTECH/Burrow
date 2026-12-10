@@ -53,6 +53,13 @@ func TestClientIPByAccessMode(t *testing.T) {
 			map[string]string{"X-Forwarded-For": "198.51.100.1", "X-Forwarded-Proto": "https"}, "172.18.0.1", false},
 		{"X-Real-IP fallback", "proxy", "10.1.2.3", "10.1.2.3:4000",
 			map[string]string{"X-Real-IP": "198.51.100.2"}, "198.51.100.2", false},
+		// Cloudflare -> Nginx -> Burrow: Nginx appends the Cloudflare edge.
+		{"own proxy behind Cloudflare", "proxy", "127.0.0.0/8, 172.16.0.0/12, cloudflare", "172.18.0.1:4000",
+			map[string]string{"X-Forwarded-For": "198.51.100.9, 173.245.48.7", "X-Forwarded-Proto": "https"}, "198.51.100.9", true},
+		{"own proxy behind Cloudflare, not declared", "proxy", "", "172.18.0.1:4000",
+			map[string]string{"X-Forwarded-For": "198.51.100.9, 173.245.48.7"}, "173.245.48.7", false},
+		{"Cloudflare Flexible: proxy sees http, CF-Visitor says https", "proxy", "", "127.0.0.1:4000",
+			map[string]string{"X-Forwarded-For": "198.51.100.9", "X-Forwarded-Proto": "http", "CF-Visitor": `{"scheme":"https"}`}, "198.51.100.9", true},
 	}
 	for _, c := range cases {
 		mode(c.mode, c.trusted)
@@ -76,5 +83,24 @@ func TestProxySettingsValidation(t *testing.T) {
 	good := "10.0.0.0/8，192.168.1.1 ::1"
 	if err := proxySettings(nil, &good, kv); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestLocalProxyHTTPS(t *testing.T) {
+	for _, c := range []struct {
+		peer, proto string
+		want        bool
+	}{
+		{"127.0.0.1:5000", "https", true},
+		{"172.18.0.1:5000", "https", true},
+		{"172.18.0.1:5000", "http", false},
+		{"203.0.113.5:5000", "https", false},
+	} {
+		r := httptest.NewRequest("GET", "http://mailbox.example.test/", nil)
+		r.RemoteAddr = c.peer
+		r.Header.Set("X-Forwarded-Proto", c.proto)
+		if got := localProxyHTTPS(r); got != c.want {
+			t.Errorf("peer %s proto %s: %v, want %v", c.peer, c.proto, got, c.want)
+		}
 	}
 }

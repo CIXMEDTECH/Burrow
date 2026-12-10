@@ -22,6 +22,12 @@ func ParseTrusted(list string) ([]*net.IPNet, error) {
 	for _, f := range strings.FieldsFunc(list, func(r rune) bool {
 		return r == ',' || r == ' ' || r == '\n' || r == '\r' || r == '\t' || r == '，'
 	}) {
+		if strings.EqualFold(f, "cloudflare") {
+			// The user's proxy sits behind Cloudflare's orange cloud:
+			// Cloudflare's edges are trusted hops in X-Forwarded-For.
+			out = append(out, dnscheck.CloudflareNets()...)
+			continue
+		}
 		if !strings.Contains(f, "/") {
 			ip := net.ParseIP(f)
 			if ip == nil {
@@ -124,8 +130,26 @@ func (s *Server) isHTTPS(r *http.Request) bool {
 	if !s.fromProxy(r) {
 		return false
 	}
+	return forwardedHTTPS(r)
+}
+
+// forwardedHTTPS reports whether a proxy says the browser used HTTPS:
+// X-Forwarded-Proto from the proxy, or Cloudflare's CF-Visitor (which
+// still says https when Cloudflare reaches the proxy over plain HTTP).
+func forwardedHTTPS(r *http.Request) bool {
 	proto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
-	return strings.EqualFold(strings.TrimSpace(proto), "https")
+	if strings.EqualFold(strings.TrimSpace(proto), "https") {
+		return true
+	}
+	return strings.Contains(strings.ReplaceAll(r.Header.Get("CF-Visitor"), " ", ""), `"scheme":"https"`)
+}
+
+// localProxyHTTPS reports a request that a proxy on this machine or the
+// local network forwarded from an HTTPS connection, while the access mode
+// doesn't say there is such a proxy. Redirecting it to HTTPS would loop.
+func localProxyHTTPS(r *http.Request) bool {
+	peer := peerIP(r)
+	return peer != nil && (peer.IsLoopback() || peer.IsPrivate()) && forwardedHTTPS(r)
 }
 
 // proxySettings validates an access mode and trusted proxy list for saving.

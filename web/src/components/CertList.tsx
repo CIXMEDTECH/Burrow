@@ -26,7 +26,16 @@ export function CertList({ certs }: { certs: CertStatus[] }) {
                 {c.issuer ? `${c.issuer} 签发，` : ""}有效期到 {date(c.not_after ?? "")}，到期前会自动续期。
               </p>
             )}
-            {c.state === "failed" && c.error && <p className="text-[13px] break-words text-critical-text">{c.error}</p>}
+            {c.state === "failed" && c.hint && <p className="text-[13px] text-critical-text">{c.hint}</p>}
+            {c.state === "failed" && c.error &&
+              (c.hint ? (
+                <details className="text-[12px] text-label-2">
+                  <summary className="cursor-pointer select-none">Let's Encrypt 的原始错误</summary>
+                  <p className="mt-1 font-mono break-words">{c.error}</p>
+                </details>
+              ) : (
+                <p className="text-[13px] break-words text-critical-text">{c.error}</p>
+              ))}
           </li>
         );
       })}

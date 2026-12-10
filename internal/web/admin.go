@@ -11,6 +11,7 @@ import (
 
 	"burrow/internal/app"
 	"burrow/internal/auth"
+	"burrow/internal/cloudflare"
 	"burrow/internal/dnscheck"
 	"burrow/internal/store"
 	"burrow/internal/util"
@@ -652,7 +653,21 @@ func (s *Server) handleSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 		kv[store.KeyACMEEmail] = e
 	}
 	if in.CFToken != nil && !strings.Contains(*in.CFToken, "••••") {
-		kv[store.KeyCFToken] = strings.TrimSpace(*in.CFToken)
+		tok := strings.TrimSpace(*in.CFToken)
+		if dom := s.App.Store.Get(store.KeyPrimaryDomain); tok != "" && dom != "" {
+			// Catch a wrong token now rather than at the next
+			// certificate renewal.
+			cf := cloudflare.New(tok)
+			cf.Base = s.CloudflareAPI
+			ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+			_, err := cf.Check(ctx, dom)
+			cancel()
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+		kv[store.KeyCFToken] = tok
 	}
 	num := func(v *int, key string, min, max int, label string) bool {
 		if v == nil {
@@ -742,7 +757,7 @@ func (s *Server) handleSystemEnv(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCertsRetry(w http.ResponseWriter, r *http.Request) {
-	s.App.TLS.Retry(r.Context())
+	s.App.RetryCerts(r.Context())
 	writeJSON(w, map[string]any{"certs": s.App.TLS.Status()})
 }
 

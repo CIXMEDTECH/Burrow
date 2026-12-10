@@ -49,6 +49,8 @@ export type CertStatus = {
   host: string;
   state: "none" | "obtaining" | "ok" | "failed";
   error?: string;
+  /** What to do about the error, in plain words. */
+  hint?: string;
   not_after?: string;
   issuer?: string;
 };

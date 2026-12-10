@@ -43,7 +43,7 @@ export function Settings() {
         <Certificates s={data} onSaved={saved} certs={sys.data?.certs ?? []} reloadSys={sys.reload} />
         <Section
           title="Cloudflare"
-          note="用于一键写入 DNS 记录，以及用 DNS 验证申请证书（这样 80 端口不开也行）。令牌需要“编辑区域 DNS”权限。"
+          note="用于一键写入 DNS 记录，以及用 DNS 验证申请证书（这样 80 端口不开也行）。令牌需要“编辑区域 DNS”权限，用户令牌和账户令牌都可以，不需要账户 ID。保存时会检查令牌能否管理主域名。"
           initial={{ cf_token: data.cf_token }}
           onSaved={saved}
         >

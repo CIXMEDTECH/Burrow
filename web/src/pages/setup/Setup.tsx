@@ -7,7 +7,7 @@ import { CertList } from "@/components/CertList";
 import { ClientSetup } from "@/components/ClientSetup";
 import { DnsTable } from "@/components/DnsTable";
 import { EnvList } from "@/components/EnvList";
-import { Button, Card, ErrorText, Segmented, Spinner, StatusBadge, TextField, cn } from "@/components/glass";
+import { Button, Card, ErrorText, Segmented, Spinner, StatusBadge, StatusIcon, TextField, cn } from "@/components/glass";
 import { ApiError, get, post, setSetupToken, setupToken } from "@/lib/api";
 import type { CertStatus, DnsResponse, EnvCheck, ProxyMode } from "@/lib/types";
 import { usePoll } from "@/lib/useAsync";
@@ -202,8 +202,8 @@ function TokenGate({ error, onToken }: { error: string; onToken: (t: string) => 
   const [t, setT] = useState("");
   return (
     <StepCard
-      title="打开设置链接"
-      intro="为了防止别人抢先设置你的服务器，Burrow 第一次启动时会在日志里打印一个一次性的设置链接。"
+      title="初始设置还没完成"
+      intro="这台 Burrow 还没有任何账号，管理员的邮箱和密码会在设置向导的最后一步由你自己创建，所以现在没有可以登录的账号。为了防止别人抢先设置你的服务器，继续设置需要 Burrow 启动时打印在日志里的一次性设置链接。"
     >
       <div className="flex flex-col gap-2">
         <p className="text-[15px]">在服务器上运行下面这条命令，复制输出里的链接，在浏览器打开：</p>
@@ -520,7 +520,7 @@ export async function waitForRestart() {
 
 // ---- step 3: DNS ----
 
-function DnsStep({ state, next, back, onSkip }: StepProps & { onSkip: () => void }) {
+function DnsStep({ state, reload, next, back, onSkip }: StepProps & { onSkip: () => void }) {
   const [dns, setDns] = useState<DnsResponse | null>(null);
   const [checking, setChecking] = useState(false);
   const [err, setErr] = useState("");
@@ -576,7 +576,14 @@ function DnsStep({ state, next, back, onSkip }: StepProps & { onSkip: () => void
         </>
       }
     >
-      <CloudflareBox endpoint="/api/setup/cloudflare" tokenSet={state.cf_token_set} onResult={setDns} />
+      <CloudflareBox
+        endpoint="/api/setup/cloudflare"
+        tokenSet={state.cf_token_set}
+        onResult={(d) => {
+          setDns(d);
+          reload(); // the token is saved now: certificates will use DNS validation
+        }}
+      />
       {dns &&
         (dns.ready ? (
           <StatusBadge status="ok" label="必填记录都生效了，可以继续" />
@@ -621,7 +628,7 @@ export function CloudflareBox({ endpoint, tokenSet, onResult }: { endpoint: stri
         }}
       >
         <p className="text-[13px] text-label-2">
-          在 Cloudflare 创建一个 API 令牌，模板选“编辑区域 DNS”，区域选这个域名。Burrow 只会添加或修正需要的记录，不会删除你已有的记录；令牌也会用来申请证书。
+          在 Cloudflare 创建一个 API 令牌，模板选“编辑区域 DNS”，区域选这个域名。用户令牌和账户令牌（cfat_ 开头）都可以，只填令牌本身，不需要账户 ID。Burrow 只会添加或修正需要的记录，不会删除你已有的记录；令牌也会用来申请证书。
         </p>
         <a
           href="https://dash.cloudflare.com/profile/api-tokens"
@@ -707,6 +714,11 @@ function CertStep({ state, next, back, force }: StepProps & { force: boolean }) 
   }, []);
   const certs = resp?.certs ?? [];
   const ownProxy = state.proxy_mode === "proxy";
+  // The browser may already use HTTPS through a proxy that Burrow doesn't
+  // recognise (for example Cloudflare in front of Nginx); then there is
+  // nothing to switch to.
+  const browserHttps = window.location.protocol === "https:";
+  const secure = state.https || browserHttps;
   const working = certs.some((c) => c.state === "obtaining" || c.state === "none");
   const failed = certs.some((c) => c.state === "failed");
   usePoll(poll, 3000, !!resp && !resp.ready && working);
@@ -728,7 +740,7 @@ function CertStep({ state, next, back, force }: StepProps & { force: boolean }) 
                 先跳过（不推荐）
               </Button>
             )}
-            {resp?.ready && !state.https && !ownProxy ? (
+            {resp?.ready && !secure && !ownProxy ? (
               <Button variant="primary" onClick={() => window.location.assign(resp.https_url)}>
                 切换到 HTTPS 继续
               </Button>
@@ -741,17 +753,28 @@ function CertStep({ state, next, back, force }: StepProps & { force: boolean }) 
         </>
       }
     >
-      {ownProxy && !state.https && (
+      {ownProxy && !secure && (
         <p className="text-[13px] text-label-2">
           你现在是通过 HTTP 打开这个页面的。如果反向代理已经配好了 HTTPS，建议改用 https:// 打开再继续，下一步设置的密码会走加密连接。
         </p>
       )}
-      {resp?.ready && !state.https && !ownProxy && (
+      {browserHttps && !state.https && !ownProxy && (
+        <div className="flex gap-2 rounded-[12px] bg-warning/10 px-3 py-2 text-[13px] text-warning-text">
+          <span className="mt-px shrink-0">
+            <StatusIcon status="warn" />
+          </span>
+          <p>
+            浏览器已经是 HTTPS，但 Burrow 收到的是代理转来的普通请求，说明网页后台前面有一层反向代理（比如 Nginx）。可以直接点“下一步”继续。建议回到第 2
+            步，把“网页后台的访问方式”改成“放在我自己的反向代理后面”（代理前面还有 Cloudflare 的话再打开对应开关），否则 Burrow 记录和封禁的会是代理的 IP，而不是访客的。
+          </p>
+        </div>
+      )}
+      {resp?.ready && !secure && !ownProxy && (
         <p className="rounded-[12px] bg-good/10 px-3 py-2 text-[13px] text-good-text">
           证书已经就绪。点“切换到 HTTPS 继续”，接下来设置的密码会走加密连接。
         </p>
       )}
-      {!resp?.ready && !state.https && !ownProxy && (
+      {!resp?.ready && !secure && !ownProxy && (
         <p className="text-[13px] text-label-2">
           跳过的话，下一步设置的管理员密码会以明文经过网络。只建议在内网测试时跳过。
         </p>
@@ -765,12 +788,19 @@ function CertStep({ state, next, back, force }: StepProps & { force: boolean }) 
       {failed && (
         <div className="flex flex-col gap-2 rounded-[14px] border border-separator bg-surface p-4 text-[13px] text-label-2">
           <p className="text-[15px] font-medium text-label">申请失败时可以检查：</p>
-          <ul className="list-disc pl-5">
-            <li>两个主机名的 A 记录已经指向这台服务器，并且没有开 Cloudflare 代理。</li>
-            <li>80 端口能从外网访问（防火墙、云服务商安全组都要放行）。</li>
-            {ownProxy && <li>80 端口被反向代理占用时，要让它把邮件主机名的 /.well-known/acme-challenge/ 转发给 Burrow。README 里有 Nginx 示例。</li>}
-            <li>如果用了 Cloudflare 令牌，会改用 DNS 验证，不需要 80 端口。</li>
-          </ul>
+          {state.cf_token_set ? (
+            <ul className="list-disc pl-5">
+              <li>已经填了 Cloudflare 令牌，所以只用 DNS 验证，不需要 80 和 443 端口。</li>
+              <li>域名的 DNS 要托管在这个令牌所属的 Cloudflare 账户里，令牌要有这个域名的“区域 → DNS → 编辑”权限。</li>
+            </ul>
+          ) : (
+            <ul className="list-disc pl-5">
+              <li>{ownProxy ? "邮件主机名" : "两个主机名"}的 A 记录已经指向这台服务器，并且没有开 Cloudflare 代理。</li>
+              <li>80 端口能从外网访问（防火墙、云服务商安全组都要放行）。</li>
+              {ownProxy && <li>80 端口被反向代理占用，要让它把邮件主机名的 /.well-known/acme-challenge/ 转发给 Burrow。README 里有 Nginx 示例。</li>}
+              <li>最省事的办法：域名在 Cloudflare 的话，回到上一步填 Cloudflare 令牌，改用 DNS 验证，就不需要 80 和 443 端口了。</li>
+            </ul>
+          )}
           <div>
             <Button size="sm" icon={<RefreshCw size={14} />} loading={busy} onClick={start}>
               重试

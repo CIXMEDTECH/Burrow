@@ -145,7 +145,7 @@ func Open(ctx context.Context, dataDir string, addrs Addrs) (*App, error) {
 
 // StartMail starts the queue and the SMTP and IMAP servers.
 func (a *App) StartMail(ctx context.Context) error {
-	if hosts := a.Hosts(); len(hosts) > 0 {
+	if hosts := a.certHosts(); len(hosts) > 0 {
 		a.TLS.Manage(ctx, hosts)
 	}
 	go a.Queue.Run(ctx)
@@ -161,6 +161,7 @@ func (a *App) StartMail(ctx context.Context) error {
 
 // Close stops the mail servers.
 func (a *App) Close() {
+	a.TLS.Stop()
 	a.SMTP.Close()
 	a.IMAP.Close()
 }
@@ -182,19 +183,37 @@ func (a *App) Hosts() []string {
 	return out
 }
 
+// certHosts returns the host names to get certificates for. During setup
+// nothing is requested before the certificate step: until then the DNS
+// records and the Cloudflare token may not be in place, and every failed
+// attempt counts against Let's Encrypt's limit of 5 failed validations
+// per host name per hour.
+func (a *App) certHosts() []string {
+	if !a.Store.SetupDone() && a.Store.GetInt(store.KeySetupStep, 1) < 4 {
+		return []string{}
+	}
+	return a.Hosts()
+}
+
+// RetryCerts starts fresh certificate attempts with the current settings.
+func (a *App) RetryCerts(ctx context.Context) {
+	a.TLS.Reconfigure(ctx, a.certHosts())
+}
+
 func (a *App) settingChanged(key string) {
 	switch key {
 	case store.KeyMailHost:
 		go func() {
-			a.TLS.Manage(context.Background(), a.Hosts())
+			a.TLS.Manage(context.Background(), a.certHosts())
 			if err := a.SMTP.Restart(); err != nil {
 				a.Events.Error("smtp", "重启 SMTP 失败: %v", err)
 			}
 		}()
-	case store.KeyWebHost, store.KeyProxyMode:
-		go a.TLS.Manage(context.Background(), a.Hosts())
-	case store.KeyACMECA, store.KeyCFToken, store.KeyACMEEmail:
-		go a.TLS.Reconfigure(context.Background())
+	case store.KeyWebHost:
+		go a.TLS.Manage(context.Background(), a.certHosts())
+	case store.KeyProxyMode, store.KeyACMECA, store.KeyCFToken, store.KeyACMEEmail:
+		// The challenge type depends on these, so start over.
+		go a.TLS.Reconfigure(context.Background(), a.certHosts())
 	case store.KeyMaxMessageMB:
 		go a.SMTP.Restart()
 	}
