@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -75,10 +76,18 @@ func DetectPublicIP(ctx context.Context, v6 bool) net.IP {
 }
 
 // CheckOutbound25 tests whether the server can open SMTP connections to
-// other mail servers. Many cloud providers block this by default.
-func CheckOutbound25(ctx context.Context) Check {
+// other mail servers. Many cloud providers block this by default. v6 tests
+// IPv6 instead of IPv4.
+func CheckOutbound25(ctx context.Context, v6 bool) Check {
 	c := Check{ID: "outbound25", Title: "出站 25 端口（发信）"}
+	network := "tcp4"
 	targets := []string{"gmail.com", "outlook.com", "qq.com"}
+	if v6 {
+		c.ID, c.Title = "outbound25v6", "出站 25 端口（IPv6 发信）"
+		network = "tcp6"
+		// Mail servers known to accept SMTP over IPv6.
+		targets = []string{"gmail.com", "yahoo.com", "outlook.com"}
+	}
 	var mu sync.Mutex
 	var okHost string
 	var lastErr error
@@ -96,7 +105,7 @@ func CheckOutbound25(ctx context.Context) Check {
 			}
 			host := strings.TrimSuffix(mxs[0].Host, ".")
 			d := net.Dialer{Timeout: 8 * time.Second}
-			conn, err := d.DialContext(ctx, "tcp4", net.JoinHostPort(host, "25"))
+			conn, err := d.DialContext(ctx, network, net.JoinHostPort(host, "25"))
 			if err != nil {
 				mu.Lock()
 				lastErr = err
@@ -124,11 +133,78 @@ func CheckOutbound25(ctx context.Context) Check {
 		c.Value = "可以连到 " + okHost + ":25"
 		return c
 	}
-	c.Status = "fail"
 	if lastErr != nil {
 		c.Value = lastErr.Error()
 	}
+	if v6 {
+		// IPv4 is what Burrow sends with by default, so this is not fatal.
+		c.Status = "warn"
+		c.Hint = "通过 IPv6 连不出 25 端口，所以不能打开“用 IPv6 发信”，Burrow 会继续只用 IPv4 发信，这不影响正常使用。原因可能是容器没有 IPv6 网络（见上面“容器的 IPv6 网络”），或者服务商封了 IPv6 的出站 25 端口。"
+		return c
+	}
+	c.Status = "fail"
 	c.Hint = "服务器连不出 25 端口，邮件发不出去。很多云服务商默认封锁出站 25 端口（如阿里云、腾讯云、AWS、Google Cloud），请到服务商后台提交工单申请解封，或换一家不封 25 端口的 VPS。"
+	return c
+}
+
+// ContainerIPv6 reports whether this process has an IPv6 address other
+// than loopback and link-local, i.e. whether it can use IPv6 at all. In
+// Docker's default network it has none, even if the host does.
+func ContainerIPv6() bool {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		n, ok := a.(*net.IPNet)
+		if !ok || n.IP.To4() != nil {
+			continue
+		}
+		if n.IP.IsGlobalUnicast() {
+			return true
+		}
+	}
+	return false
+}
+
+// CheckInboundPorts6 tries to reach each port on the public IPv6 address.
+// It needs IPv6 inside the container to test anything.
+func CheckInboundPorts6(ctx context.Context, ip net.IP, ports []int) Check {
+	c := Check{ID: "ports6", Title: "入站端口（IPv6）"}
+	if !ContainerIPv6() {
+		c.Status = "info"
+		c.Value = "无法检测"
+		c.Hint = "容器里没有 IPv6，没法从内部测试。请自行确认防火墙和安全组对 IPv6 也放行了这些端口。"
+		return c
+	}
+	var mu sync.Mutex
+	var bad []int
+	var wg sync.WaitGroup
+	for _, port := range ports {
+		wg.Add(1)
+		go func(port int) {
+			defer wg.Done()
+			d := net.Dialer{Timeout: 3 * time.Second}
+			conn, err := d.DialContext(ctx, "tcp6", net.JoinHostPort(ip.String(), fmt.Sprint(port)))
+			if err == nil {
+				conn.Close()
+				return
+			}
+			mu.Lock()
+			bad = append(bad, port)
+			mu.Unlock()
+		}(port)
+	}
+	wg.Wait()
+	if len(bad) == 0 {
+		c.Status = "ok"
+		c.Value = "全部可以连通"
+		return c
+	}
+	sort.Ints(bad)
+	c.Status = "warn"
+	c.Value = "连不上：" + strings.ReplaceAll(strings.Trim(fmt.Sprint(bad), "[]"), " ", ", ")
+	c.Hint = "请确认防火墙（ip6tables / ufw）和云服务商的安全组对 IPv6 也放行了这些 TCP 端口，很多安全组的 IPv4 和 IPv6 规则是分开的。如果暂时不想用 IPv6 收信，删掉 IPv6 地址和 AAAA 记录即可。"
 	return c
 }
 
@@ -155,9 +231,13 @@ func CheckInboundPort(ctx context.Context, ip net.IP, port int, title string) Ch
 	return c
 }
 
-// CheckPTR compares the reverse DNS of ip with the mail hostname.
-func CheckPTR(ctx context.Context, r *Resolver, ip net.IP, mailHost string) Check {
+// CheckPTR compares the reverse DNS of ip with the mail hostname. v6
+// marks the IPv6 line, which only matters when sending over IPv6.
+func CheckPTR(ctx context.Context, r *Resolver, ip net.IP, mailHost string, v6 bool) Check {
 	c := Check{ID: "ptr", Title: "反向解析（PTR）"}
+	if v6 {
+		c.ID, c.Title = "ptr6", "反向解析（IPv6 PTR）"
+	}
 	if ip == nil {
 		c.Status = "info"
 		c.Hint = "不知道公网 IP，无法检测。"
@@ -177,9 +257,13 @@ func CheckPTR(ctx context.Context, r *Resolver, ip net.IP, mailHost string) Chec
 		}
 		c.Status = "warn"
 	}
-	if mailHost != "" {
+	switch {
+	case mailHost != "" && v6:
+		c.Status = "info"
+		c.Hint = fmt.Sprintf("只有打开“用 IPv6 发信”时才需要：把 %s 的反向解析改成 %s。Gmail 等对 IPv6 发信要求比 IPv4 更严格，没有正确的 PTR 会直接拒收。", ip, mailHost)
+	case mailHost != "":
 		c.Hint = fmt.Sprintf("把 %s 的反向解析改成 %s。PTR 只能在 VPS 服务商的后台改（通常叫“反向 DNS”或“rDNS”），没有它 Gmail、Outlook 等可能把你的信当垃圾邮件。", ip, mailHost)
-	} else {
+	default:
 		c.Hint = "填好域名后，这里会告诉你 PTR 应该改成什么。"
 	}
 	return c

@@ -122,6 +122,28 @@ The default trusted proxy list covers localhost and private networks, which incl
 | 587 | Sending from mail apps (STARTTLS) |
 | 993 | Reading mail from mail apps (IMAP over TLS) |
 
+## IPv6
+
+Burrow works fine with IPv4 only. If your server also has an IPv6 address, enter it in the wizard (or in the settings under "公网 IP 和 IPv6"): Burrow then lists AAAA records for both host names, and other servers and mail apps can connect over IPv6.
+
+**Give the container IPv6 as well.** Docker's default network has no IPv6. Docker still accepts IPv6 connections on the host, but passes them on from its own gateway address, so Burrow can't see who is connecting: SPF can't be checked for that mail and brute-force attempts can't be banned. Burrow warns about this in the server check and on the overview page. Fix it in one of two ways:
+
+1. **Docker 27 or newer:** add this to the end of `docker-compose.yml`, then recreate the container with `docker compose down && docker compose up -d`:
+
+   ```yaml
+   networks:
+     default:
+       enable_ipv6: true
+   ```
+
+   Docker picks a private IPv6 range for the network by itself and passes the real client addresses through. Check your version with `docker version`.
+
+2. **Any Docker version:** use the host's network directly. Replace the whole `ports:` list with `network_mode: host`. Nothing on the host may already use ports 25, 80, 443, 465, 587 or 993.
+
+Also allow the ports over IPv6 in your firewall and in your provider's security group; many providers keep separate IPv4 and IPv6 rules.
+
+**Sending over IPv6 is off by default.** Burrow sends all outgoing mail over IPv4, because Gmail and others are much stricter with mail arriving over IPv6. To turn it on, first set the reverse DNS (PTR) of the IPv6 address to the mail host name at your provider and add the mail host's AAAA record, then switch on "用 IPv6 发信" in the settings. Burrow checks the PTR, the AAAA record and outgoing port 25 over IPv6 before it saves the switch, and keeps checking them in the server check afterwards.
+
 ## Data and backups
 
 Everything is in the `/data` volume (`./data` next to `docker-compose.yml`):
@@ -139,7 +161,7 @@ To back up, stop the container and archive the whole folder.
 ## Known limitations
 
 - **Forwarding to external addresses** rewrites the envelope sender to `postmaster@` of the alias's domain so SPF passes at the receiver. There is no SRS yet, and DMARC-strict senders may still land in the receiver's spam folder.
-- **IPv6 clients behind Docker's port mapping** reach Burrow from a private address, so SPF can't be checked for them and they are never banned. IPv4 is not affected. If you need IPv6, run the container with `network_mode: host`.
+- **IPv6 needs IPv6 inside the container.** Without it, IPv6 clients reach Burrow from Docker's gateway address (see [IPv6](#ipv6)). Mail from them is still accepted, but a failed DMARC check moves it to Junk instead of rejecting it, because SPF couldn't be checked.
 - **Port checks from inside the server** depend on the provider allowing hairpin connections; a yellow result in the wizard is not necessarily a problem.
 
 ## Development
@@ -189,6 +211,8 @@ Burrow 是一个开源的自建邮局，用 Docker 部署，全部配置都在�
 3. 按向导走：检查服务器、填域名、添加 DNS 记录（域名在 Cloudflare 的话可以一键写入）、申请证书、创建管理员邮箱。
 
 注意：服务器要能连出 25 端口（很多云服务商默认封锁，需要提工单解封），防火墙要放行 25、80、443、465、587、993。建议在 VPS 服务商后台把 IP 的反向解析设成邮件主机名。所有数据都在 `./data` 文件夹里，备份时打包这个文件夹即可。
+
+IPv6：只有 IPv4 也完全可以用。服务器有 IPv6 的话，在向导或设置里填上地址，Burrow 会生成 AAAA 记录。同时要让容器也有 IPv6，否则 IPv6 来信在 Burrow 看来都来自 Docker 网关，做不了 SPF 检查也封禁不了暴力破解（服务器检查和概览页会提醒）。两种办法：Docker 27 及以上在 `docker-compose.yml` 末尾加上 `networks: default: enable_ipv6: true` 后执行 `docker compose down && docker compose up -d`；或者把 `ports:` 换成 `network_mode: host`。发信默认只用 IPv4；要用 IPv6 发信，先在服务商后台把 IPv6 的反向解析设成邮件主机名、加好 AAAA 记录，再到设置里打开“用 IPv6 发信”，保存时会自动检查。详见上面的 “IPv6”。
 
 网页后台可以直接访问（默认），也可以放在 Cloudflare（橙色云朵）或你自己的 Nginx/Caddy 后面，在向导的“网页后台的访问方式”或后台设置里选择，详见上面的 “Web console behind Cloudflare or a reverse proxy”。邮件主机名永远不能经过代理。
 

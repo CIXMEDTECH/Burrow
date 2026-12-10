@@ -42,6 +42,8 @@ type Params struct {
 	// WebViaCloudflare: the web console is reached through Cloudflare's
 	// proxy, so its records should have the orange cloud on.
 	WebViaCloudflare bool
+	// OutboundIPv6: mail is sent over IPv6, so the IPv6 PTR is required.
+	OutboundIPv6 bool
 }
 
 func relName(fqdn, domain string) string {
@@ -87,6 +89,13 @@ func Expected(p Params) []Record {
 	add(Record{Type: "SRV", FQDN: "_imaps._tcp." + p.Domain, Value: "0 1 993 " + p.MailHost, Priority: 0, Purpose: "邮件客户端自动找到收信服务器", Required: false})
 	if p.Primary && p.IPv4 != nil {
 		add(Record{Type: "PTR", FQDN: p.IPv4.String(), Value: p.MailHost, Purpose: "反向解析，提高送达率（在 VPS 服务商后台设置）", Required: false, Manual: true})
+	}
+	if p.Primary && p.IPv6 != nil {
+		purpose := "IPv6 反向解析，打开“用 IPv6 发信”前必须设置（在 VPS 服务商后台设置）"
+		if p.OutboundIPv6 {
+			purpose = "IPv6 反向解析，正在用 IPv6 发信，必须设置（在 VPS 服务商后台设置）"
+		}
+		add(Record{Type: "PTR", FQDN: p.IPv6.String(), Value: p.MailHost, Purpose: purpose, Required: p.OutboundIPv6, Manual: true})
 	}
 	return out
 }
@@ -232,11 +241,12 @@ func checkRecord(ctx context.Context, r *Resolver, p Params, rec *Record) {
 		rec.Status = "wrong"
 		rec.Hint = "请改成 " + rec.Value + "。"
 	case "PTR":
-		names, err := r.PTR(ctx, p.IPv4)
+		ip := net.ParseIP(rec.FQDN)
+		names, err := r.PTR(ctx, ip)
 		rec.Found = names
 		if err != nil || len(names) == 0 {
 			rec.Status = "missing"
-			rec.Hint = "到 VPS 服务商后台把 " + p.IPv4.String() + " 的反向解析设为 " + rec.Value + "。"
+			rec.Hint = "到 VPS 服务商后台把 " + ip.String() + " 的反向解析设为 " + rec.Value + "。"
 			return
 		}
 		for _, n := range names {
@@ -246,7 +256,7 @@ func checkRecord(ctx context.Context, r *Resolver, p Params, rec *Record) {
 			}
 		}
 		rec.Status = "wrong"
-		rec.Hint = "到 VPS 服务商后台把 " + p.IPv4.String() + " 的反向解析改成 " + rec.Value + "。"
+		rec.Hint = "到 VPS 服务商后台把 " + ip.String() + " 的反向解析改成 " + rec.Value + "。"
 	}
 }
 

@@ -27,6 +27,9 @@ const (
 	// ProxyCustom. Only affects the web console, never the mail ports.
 	KeyProxyMode      = "web.proxy_mode"
 	KeyTrustedProxies = "web.trusted_proxies" // for ProxyCustom
+	// Send over IPv6 when the receiver supports it. Off by default: IPv6
+	// sending needs a matching PTR and AAAA record or mail gets rejected.
+	KeyOutboundIPv6 = "smtp.outbound_ipv6"
 )
 
 // Web console access modes.

@@ -115,6 +115,7 @@ func (s *Server) handleSetupIP(w http.ResponseWriter, r *http.Request) {
 		kv[store.KeyPublicIPv6] = ip.String()
 	} else {
 		kv[store.KeyPublicIPv6] = ""
+		kv[store.KeyOutboundIPv6] = ""
 	}
 	if err := s.App.Store.SetMany(r.Context(), kv); err != nil {
 		writeErr(w, err)

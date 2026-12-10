@@ -1,9 +1,9 @@
 import { Link } from "react-router";
 import { CertList } from "@/components/CertList";
-import { Card, ErrorText, Spinner, StatTile, StatusBadge } from "@/components/glass";
+import { Card, ErrorText, Spinner, StatTile, StatusBadge, StatusIcon } from "@/components/glass";
 import { get } from "@/lib/api";
 import { bytes, compact, duration } from "@/lib/format";
-import type { Overview as OverviewData } from "@/lib/types";
+import type { HiddenClients, Overview as OverviewData } from "@/lib/types";
 import { useAsync, usePoll } from "@/lib/useAsync";
 import { PageHeader } from "@/pages/Shell";
 import { EventList } from "./Logs";
@@ -27,6 +27,7 @@ export function Overview() {
           </>
         }
       />
+      {data.hidden_clients && <HiddenClientsCard r={data.hidden_clients} />}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Link to="/domains" className="block h-full rounded-[18px] focus-visible:outline-2">
           <StatTile label="域名" value={compact(data.domains)} />
@@ -83,5 +84,30 @@ export function Overview() {
         </div>
       </div>
     </>
+  );
+}
+
+/** Mail servers seem to connect from a private address: Docker is hiding their real address. */
+function HiddenClientsCard({ r }: { r: HiddenClients }) {
+  const who = r.gateway ? " Docker 网关" : "内网地址";
+  return (
+    <Card className="mb-6">
+      <div className="flex gap-3">
+        <span className="mt-0.5">
+          <StatusIcon status="warn" />
+        </span>
+        <div className="flex flex-col gap-1.5">
+          <h2 className="text-[15px] font-semibold">看不到部分发件服务器的真实地址</h2>
+          <p className="text-[13px] text-label-2">
+            过去 24 小时有 {r.private} 次收信连接来自{who} <span className="font-mono">{r.last_ip}</span>
+            {r.public ? `（另有 ${r.public} 次来自公网地址）` : ""}。这通常是因为服务器有 IPv6、容器却没有：Docker 会把 IPv6 来信转成网关地址。邮件照样能收到，但对这些来信做不了 SPF 检查，也没法封禁暴力破解的 IP。
+          </p>
+          <p className="text-[13px] text-label-2">
+            解决办法：在 docker-compose.yml 里给网络打开 <span className="font-mono">enable_ipv6</span>（Docker 27 或更新），或者改用{" "}
+            <span className="font-mono">network_mode: host</span>，具体写法见 README 的 IPv6 一节。改完重建容器后，这条提醒会在 24 小时内消失。
+          </p>
+        </div>
+      </div>
+    </Card>
   );
 }

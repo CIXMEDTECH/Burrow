@@ -17,6 +17,7 @@ import (
 	"burrow/internal/auth"
 	"burrow/internal/delivery"
 	"burrow/internal/events"
+	"burrow/internal/netwatch"
 	"burrow/internal/store"
 )
 
@@ -27,6 +28,7 @@ type Deps struct {
 	Store     *store.Store
 	Auth      *auth.Authenticator
 	Limiter   *auth.Limiter
+	Watch     *netwatch.Watch // counts MX clients by address kind; may be nil
 	Deliverer *delivery.Deliverer
 	Events    *events.Log
 	TLSConfig func() *tls.Config

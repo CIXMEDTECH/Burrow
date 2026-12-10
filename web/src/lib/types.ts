@@ -140,7 +140,11 @@ export type Overview = {
   web_host: string;
   version: string;
   uptime: number;
+  /** Set when mail servers connect from a private address (Docker hides their real address). */
+  hidden_clients: HiddenClients | null;
 };
+
+export type HiddenClients = { private: number; public: number; last_ip: string; gateway: boolean; since: number };
 
 export type Settings = {
   primary_domain: string;
@@ -155,6 +159,7 @@ export type Settings = {
   ban_minutes: number;
   ipv4: string;
   ipv6: string;
+  outbound_ipv6: boolean;
   db_driver: string;
   proxy_mode: ProxyMode;
   trusted_proxies: string;

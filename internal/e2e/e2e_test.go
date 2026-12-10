@@ -21,6 +21,7 @@ import (
 	"github.com/emersion/go-imap/v2/imapclient"
 
 	"burrow/internal/app"
+	"burrow/internal/dnscheck"
 	"burrow/internal/store"
 	"burrow/internal/web"
 )
@@ -560,4 +561,89 @@ func TestIdlePush(t *testing.T) {
 	}
 	idle.Close()
 	idle.Wait()
+}
+
+func TestIPv6Settings(t *testing.T) {
+	e := start(t)
+	ctx := context.Background()
+	e.mailbox(t, "root@example.test", "root-password", store.RoleAdmin)
+	e.a.Store.Set(ctx, store.KeySetupDone, "1")
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+	call := func(method, path string, body any, out any) (int, string) {
+		var rd io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rd = bytes.NewReader(b)
+		}
+		req, _ := http.NewRequest(method, "http://"+e.addrs.HTTP+path, rd)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Burrow-Request", "1")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(resp.Body)
+		if out != nil {
+			json.Unmarshal(data, out)
+		}
+		return resp.StatusCode, string(data)
+	}
+	if code, body := call("POST", "/api/auth/login", map[string]string{"email": "root@example.test", "password": "root-password"}, nil); code != 200 {
+		t.Fatalf("login: %d %s", code, body)
+	}
+	var st map[string]any
+	call("GET", "/api/admin/settings", nil, &st)
+	if st["outbound_ipv6"] != false {
+		t.Fatalf("outbound_ipv6 default: %v", st["outbound_ipv6"])
+	}
+
+	// Sending over IPv6 needs an IPv6 address first.
+	if code, body := call("PUT", "/api/admin/settings", map[string]any{"outbound_ipv6": true}, nil); code != 400 || !strings.Contains(body, "IPv6") {
+		t.Fatalf("enable without address: %d %s", code, body)
+	}
+	// ...and passing checks.
+	e.a.CheckIPv6Sending = func(context.Context) error { return fmt.Errorf("还不能用 IPv6 发信：PTR 不对") }
+	if code, body := call("PUT", "/api/admin/settings", map[string]any{"ipv6": "2001:db8::25", "outbound_ipv6": true}, nil); code != 400 || !strings.Contains(body, "PTR") {
+		t.Fatalf("enable with failing checks: %d %s", code, body)
+	}
+	if e.a.Store.GetBool(store.KeyOutboundIPv6) || e.a.Store.Get(store.KeyPublicIPv6) != "" {
+		t.Fatal("a rejected update was partly saved")
+	}
+	e.a.CheckIPv6Sending = func(context.Context) error { return nil }
+	if code, body := call("PUT", "/api/admin/settings", map[string]any{"ipv6": "2001:db8::25", "outbound_ipv6": true}, &st); code != 200 || st["outbound_ipv6"] != true {
+		t.Fatalf("enable: %d %s", code, body)
+	}
+	// The IPv6 PTR becomes a required record.
+	d, _ := e.a.Store.DomainByName(ctx, "example.test")
+	var ptr6 *dnscheck.Record
+	for _, r := range dnscheck.Expected(e.a.DNSParams(d)) {
+		if r.Type == "PTR" && r.FQDN == "2001:db8::25" {
+			ptr6 = &r
+		}
+	}
+	if ptr6 == nil || !ptr6.Required || !ptr6.Manual || ptr6.Value != "mail.example.test" {
+		t.Fatalf("IPv6 PTR record: %+v", ptr6)
+	}
+	// Removing the address turns IPv6 sending off.
+	call("PUT", "/api/admin/settings", map[string]any{"ipv6": ""}, &st)
+	if st["outbound_ipv6"] != false {
+		t.Fatalf("outbound_ipv6 after clearing address: %v", st["outbound_ipv6"])
+	}
+
+	// Mail servers that show up with a private address are reported.
+	var ov map[string]any
+	call("GET", "/api/admin/overview", nil, &ov)
+	if ov["hidden_clients"] != nil {
+		t.Fatalf("hidden_clients without traffic: %v", ov["hidden_clients"])
+	}
+	for range 3 {
+		e.a.Watch.Seen(net.ParseIP("172.18.0.1"))
+	}
+	call("GET", "/api/admin/overview", nil, &ov)
+	hc, _ := ov["hidden_clients"].(map[string]any)
+	if hc == nil || hc["private"] != float64(3) || hc["last_ip"] != "172.18.0.1" {
+		t.Fatalf("hidden_clients: %v", ov["hidden_clients"])
+	}
 }

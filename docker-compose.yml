@@ -17,3 +17,9 @@ services:
       - "993:993"   # reading mail from mail apps (IMAP)
     volumes:
       - ./data:/data
+
+# IPv6: Burrow works with IPv4 only. If the server has IPv6, give the
+# container IPv6 too (Docker 27 or newer), see "IPv6" in README.md:
+# networks:
+#   default:
+#     enable_ipv6: true

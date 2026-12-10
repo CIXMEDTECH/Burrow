@@ -37,6 +37,7 @@ func (m *Manager) newMXSession(c *smtp.Conn) (smtp.Session, error) {
 	if m.Limiter.Banned(ip) {
 		return nil, errBanned
 	}
+	m.Watch.Seen(ip)
 	s := &mxSession{m: m, conn: c, ip: ip}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

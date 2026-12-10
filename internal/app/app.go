@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"burrow/internal/events"
 	"burrow/internal/imapd"
 	"burrow/internal/mailstore"
+	"burrow/internal/netwatch"
 	"burrow/internal/queue"
 	"burrow/internal/smtpd"
 	"burrow/internal/store"
@@ -51,6 +53,7 @@ type App struct {
 	Queue     *queue.Queue
 	Deliverer *delivery.Deliverer
 	Limiter   *auth.Limiter
+	Watch     *netwatch.Watch
 	Auth      *auth.Authenticator
 	TLS       *tlsmgr.Manager
 	SMTP      *smtpd.Manager
@@ -60,6 +63,9 @@ type App struct {
 
 	// Restart asks main to exit so Docker restarts the container.
 	Restart chan string
+
+	// CheckIPv6Sending replaces VerifyIPv6Sending's network checks (tests).
+	CheckIPv6Sending func(ctx context.Context) error
 
 	envMu    sync.Mutex
 	envCache []dnscheck.Check
@@ -103,6 +109,14 @@ func Open(ctx context.Context, dataDir string, addrs Addrs) (*App, error) {
 	a.Limiter.OnBan = func(b auth.Ban) {
 		a.Events.Warn("auth", "已临时封禁 %s 到 %s（%d 次登录失败：%s）", b.IP, b.Until.Format("15:04"), b.Count, b.Reason)
 	}
+	a.Watch = netwatch.New()
+	a.Watch.OnHidden = func(r netwatch.Report) {
+		who := "内网地址 " + r.LastIP
+		if r.Gateway {
+			who = " Docker 网关 " + r.LastIP
+		}
+		a.Events.Warn("network", "过去 24 小时有 %d 次收信连接来自%s，看不到对方的真实地址。多半是 IPv6 访客被 Docker 转成了网关地址，SPF 检查和登录封禁对它们不起作用。打开容器的 IPv6 即可解决（见 README 的 IPv6 一节）。", r.Private, who)
+	}
 	a.Auth = &auth.Authenticator{Store: a.Store, Limiter: a.Limiter, OnFailure: func(p auth.Protocol, ip net.IP, user string, err error) {
 		slog.Info("login failed", "proto", p, "ip", ip, "user", user, "err", err)
 	}}
@@ -114,7 +128,7 @@ func Open(ctx context.Context, dataDir string, addrs Addrs) (*App, error) {
 
 	a.SMTP = &smtpd.Manager{
 		Deps: smtpd.Deps{
-			Store: a.Store, Auth: a.Auth, Limiter: a.Limiter, Deliverer: a.Deliverer, Events: a.Events,
+			Store: a.Store, Auth: a.Auth, Limiter: a.Limiter, Watch: a.Watch, Deliverer: a.Deliverer, Events: a.Events,
 			TLSConfig: func() *tls.Config { return a.TLS.MailTLSConfig() },
 			Signer:    a.Sign,
 		},
@@ -432,30 +446,59 @@ func (a *App) PublicIPs() (v4, v6 net.IP) {
 	return net.ParseIP(a.Store.Get(store.KeyPublicIPv4)), net.ParseIP(a.Store.Get(store.KeyPublicIPv6))
 }
 
-// DetectIPs detects and stores public IPs (keeps manual values if
-// detection fails).
+// DetectIPs detects and stores public IPs. Manual values are kept when
+// detection fails: in Docker's default network the container has no IPv6
+// even though the host does.
 func (a *App) DetectIPs(ctx context.Context) (v4, v6 net.IP) {
+	v4, v6, _ = a.detectIPs(ctx)
+	return v4, v6
+}
+
+// detectIPs also returns the IPv6 address seen from inside the container
+// (nil if it can't reach the internet over IPv6).
+func (a *App) detectIPs(ctx context.Context) (v4, v6, seen6 net.IP) {
+	var seen4 net.IP
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go func() { defer wg.Done(); v4 = dnscheck.DetectPublicIP(ctx, false) }()
-	go func() { defer wg.Done(); v6 = dnscheck.DetectPublicIP(ctx, true) }()
+	go func() { defer wg.Done(); seen4 = dnscheck.DetectPublicIP(ctx, false) }()
+	go func() { defer wg.Done(); seen6 = dnscheck.DetectPublicIP(ctx, true) }()
 	wg.Wait()
 	kv := map[string]string{}
-	if v4 != nil {
-		kv[store.KeyPublicIPv4] = v4.String()
+	if seen4 != nil {
+		kv[store.KeyPublicIPv4] = seen4.String()
 	}
-	if v6 != nil {
-		kv[store.KeyPublicIPv6] = v6.String()
-	} else {
-		kv[store.KeyPublicIPv6] = ""
+	if seen6 != nil {
+		kv[store.KeyPublicIPv6] = seen6.String()
 	}
-	a.Store.SetMany(ctx, kv)
-	return a.PublicIPs()
+	if len(kv) > 0 {
+		a.Store.SetMany(ctx, kv)
+	}
+	v4, v6 = a.PublicIPs()
+	return v4, v6, seen6
+}
+
+// Ports Burrow listens on, as the environment checks test them.
+var inboundPorts = []struct {
+	port  int
+	title string
+}{
+	{25, "入站 25 端口（收信）"},
+	{80, "入站 80 端口（申请证书）"},
+	{443, "入站 443 端口（管理后台）"},
+	{465, "入站 465 端口（客户端发信）"},
+	{587, "入站 587 端口（客户端发信）"},
+	{993, "入站 993 端口（客户端收信）"},
 }
 
 // EnvironmentChecks runs the server checks of setup step 1.
 func (a *App) EnvironmentChecks(ctx context.Context) []dnscheck.Check {
-	v4, v6 := a.DetectIPs(ctx)
+	// The port checks connect to our own public address, which arrives
+	// from a private address; don't count those as hidden clients.
+	a.Watch.Pause(time.Minute)
+	v4, v6, seen6 := a.detectIPs(ctx)
+	mailHost := a.Store.MailHost()
+	sendV6 := a.Store.GetBool(store.KeyOutboundIPv6)
+
 	var checks []dnscheck.Check
 	ipc := dnscheck.Check{ID: "ipv4", Title: "公网 IPv4 地址"}
 	if v4 != nil {
@@ -466,34 +509,131 @@ func (a *App) EnvironmentChecks(ctx context.Context) []dnscheck.Check {
 	}
 	checks = append(checks, ipc)
 	ip6 := dnscheck.Check{ID: "ipv6", Title: "公网 IPv6 地址"}
-	if v6 != nil {
+	switch {
+	case v6 != nil && seen6 != nil:
 		ip6.Status, ip6.Value = "ok", v6.String()
-	} else {
+	case v6 != nil:
+		ip6.Status, ip6.Value = "ok", v6.String()+"（手动填写）"
+	default:
 		ip6.Status, ip6.Value = "info", "没有（可选）"
+		ip6.Hint = "没有 IPv6 也能正常收发邮件。如果服务器有 IPv6 但这里检测不到，多半是容器没开 IPv6，可以手动填写地址，再按 README 的 IPv6 一节打开容器的 IPv6。"
 	}
 	checks = append(checks, ip6)
-
-	var wg sync.WaitGroup
-	results := make([]dnscheck.Check, 7)
-	ports := []struct {
-		port  int
-		title string
-	}{{25, "入站 25 端口（收信）"}, {80, "入站 80 端口（申请证书）"}, {443, "入站 443 端口（管理后台）"}, {587, "入站 587 端口（客户端发信）"}, {993, "入站 993 端口（客户端收信）"}}
-	wg.Add(2 + len(ports))
-	go func() { defer wg.Done(); results[0] = dnscheck.CheckOutbound25(ctx) }()
-	for i, p := range ports {
-		go func(i, port int, title string) {
-			defer wg.Done()
-			results[1+i] = dnscheck.CheckInboundPort(ctx, v4, port, title)
-		}(i, p.port, p.title)
+	if v6 != nil {
+		checks = append(checks, containerIPv6Check(seen6))
 	}
-	go func() { defer wg.Done(); results[6] = dnscheck.CheckPTR(ctx, a.Resolver, v4, a.Store.MailHost()) }()
+
+	jobs := []func() dnscheck.Check{
+		func() dnscheck.Check { return dnscheck.CheckOutbound25(ctx, false) },
+	}
+	for _, p := range inboundPorts {
+		jobs = append(jobs, func() dnscheck.Check { return dnscheck.CheckInboundPort(ctx, v4, p.port, p.title) })
+	}
+	jobs = append(jobs, func() dnscheck.Check { return dnscheck.CheckPTR(ctx, a.Resolver, v4, mailHost, false) })
+	if v6 != nil {
+		ports := make([]int, len(inboundPorts))
+		for i, p := range inboundPorts {
+			ports[i] = p.port
+		}
+		jobs = append(jobs,
+			func() dnscheck.Check { return dnscheck.CheckInboundPorts6(ctx, v6, ports) },
+			func() dnscheck.Check { return dnscheck.CheckPTR(ctx, a.Resolver, v6, mailHost, true) },
+			func() dnscheck.Check { return dnscheck.CheckOutbound25(ctx, true) },
+		)
+	}
+	results := make([]dnscheck.Check, len(jobs))
+	var wg sync.WaitGroup
+	for i, job := range jobs {
+		wg.Add(1)
+		go func() { defer wg.Done(); results[i] = job() }()
+	}
 	wg.Wait()
+	for i := range results {
+		c := &results[i]
+		if sendV6 && (c.ID == "ptr6" || c.ID == "outbound25v6") && c.Status != "ok" {
+			c.Status = "fail"
+			c.Hint = "已经打开了“用 IPv6 发信”，但这一项没通过，发往 Gmail 等的信可能被拒收。请修好它，或者到设置里关掉 IPv6 发信。" + c.Hint
+		}
+	}
 	checks = append(checks, results...)
 	a.envMu.Lock()
 	a.envCache = checks
 	a.envMu.Unlock()
 	return checks
+}
+
+func containerIPv6Check(seen6 net.IP) dnscheck.Check {
+	c := dnscheck.Check{ID: "container6", Title: "容器的 IPv6 网络"}
+	switch {
+	case seen6 != nil:
+		c.Status, c.Value = "ok", "容器可以直接使用 IPv6"
+	case dnscheck.ContainerIPv6():
+		c.Status, c.Value = "warn", "容器有 IPv6 地址，但连不到外网"
+		c.Hint = "检查 Docker 的 ip6tables 是否开启（Docker 27 起默认开启），以及服务器本身能不能访问 IPv6 网站。"
+	default:
+		c.Status, c.Value = "warn", "容器里没有 IPv6"
+		c.Hint = "Docker 默认网络不带 IPv6。IPv6 访客照样连得进来，但 Burrow 只能看到 Docker 网关的地址，对这些来信做不了 SPF 检查，也没法封禁暴力破解的 IP，也不能用 IPv6 发信。按 README 的 IPv6 一节在 docker-compose.yml 里打开 enable_ipv6，或改用 network_mode: host。"
+	}
+	return c
+}
+
+// VerifyIPv6Sending checks what receiving servers check before they take
+// mail over IPv6: the address Burrow sends from has a PTR naming the mail
+// hostname, the mail hostname's AAAA includes that address, and port 25
+// can be reached over IPv6. It returns nil when sending over IPv6 is safe.
+func (a *App) VerifyIPv6Sending(ctx context.Context) error {
+	if a.CheckIPv6Sending != nil {
+		return a.CheckIPv6Sending(ctx)
+	}
+	mailHost := a.Store.MailHost()
+	if mailHost == "" {
+		return errors.New("还没有设置邮件主机名")
+	}
+	src := dnscheck.DetectPublicIP(ctx, true)
+	if src == nil {
+		return errors.New("容器连不上 IPv6 网络，没法用 IPv6 发信。请先按 README 的 IPv6 一节给容器打开 IPv6")
+	}
+	var mu sync.Mutex
+	var problems []string
+	fail := func(format string, args ...any) {
+		mu.Lock()
+		problems = append(problems, fmt.Sprintf(format, args...))
+		mu.Unlock()
+	}
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		names, _ := a.Resolver.PTR(ctx, src)
+		for _, n := range names {
+			if strings.EqualFold(strings.TrimSuffix(n, "."), mailHost) {
+				return
+			}
+		}
+		fail("发信地址 %s 的反向解析（PTR）不是 %s", src, mailHost)
+	}()
+	go func() {
+		defer wg.Done()
+		ips, _ := a.Resolver.IPs(ctx, mailHost, true)
+		for _, ip := range ips {
+			if ip.Equal(src) {
+				return
+			}
+		}
+		fail("%s 的 AAAA 记录里没有发信地址 %s", mailHost, src)
+	}()
+	go func() {
+		defer wg.Done()
+		if c := dnscheck.CheckOutbound25(ctx, true); c.Status != "ok" {
+			fail("通过 IPv6 连不出 25 端口")
+		}
+	}()
+	wg.Wait()
+	if len(problems) > 0 {
+		sort.Strings(problems)
+		return fmt.Errorf("还不能用 IPv6 发信：%s", strings.Join(problems, "；"))
+	}
+	return nil
 }
 
 // LastEnvironmentChecks returns the most recent environment checks.
@@ -511,6 +651,7 @@ func (a *App) DNSParams(d *store.Domain) dnscheck.Params {
 		MailHost: a.Store.MailHost(), WebHost: a.Store.WebHost(),
 		IPv4: v4, IPv6: v6, DKIMSelector: d.DKIMSelector, DKIMPublic: d.DKIMPublic,
 		WebViaCloudflare: a.Store.ProxyMode() == store.ProxyCloudflare,
+		OutboundIPv6:     a.Store.GetBool(store.KeyOutboundIPv6),
 	}
 }
 

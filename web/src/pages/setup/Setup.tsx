@@ -313,7 +313,7 @@ function EnvStep({ state, next }: StepProps) {
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <TextField label="IPv4 地址" value={ipv4} onChange={(e) => setIPv4(e.target.value)} placeholder="203.0.113.10" inputMode="decimal" />
-          <TextField label="IPv6 地址（可选）" value={ipv6} onChange={(e) => setIPv6(e.target.value)} placeholder="留空表示不用 IPv6" hint="只有确定服务器能用 IPv6 收发信时才填。" />
+          <TextField label="IPv6 地址（可选）" value={ipv6} onChange={(e) => setIPv6(e.target.value)} placeholder="留空表示不用 IPv6" hint="服务器有 IPv6 就填上，会生成 AAAA 记录，让别人也能通过 IPv6 投递过来；发信默认仍只用 IPv4。检测不到但服务器确实有时，可以手动填写。" spellCheck={false} />
         </div>
       </div>
       <ErrorText>{err}</ErrorText>

@@ -107,11 +107,17 @@ func Check(ctx context.Context, ip net.IP, helo, mailFrom string, msg []byte, au
 					pol = rec.SubdomainPolicy
 				}
 				r.DMARCPol = pol
-				switch pol {
-				case dmarc.PolicyReject:
+				switch {
+				case pol == dmarc.PolicyReject && util.IsPrivateIP(ip):
+					// The real sender address is hidden (e.g. an IPv6
+					// client behind Docker's proxy), so SPF couldn't
+					// pass; don't bounce mail that may be legitimate.
+					r.Action = Junk
+					r.Reason = "DMARC fail (sender address hidden, SPF not checked)"
+				case pol == dmarc.PolicyReject:
 					r.Action = Reject
 					r.Reason = "DMARC policy of " + r.FromDomain + " rejects this message"
-				case dmarc.PolicyQuarantine:
+				case pol == dmarc.PolicyQuarantine:
 					r.Action = Junk
 					r.Reason = "DMARC quarantine"
 				}

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"runtime"
@@ -89,6 +90,9 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"web_host":   st.WebHost(),
 		"version":    app.Version,
 		"uptime":     int64(time.Since(s.App.Started).Seconds()),
+		// Set when mail servers connect from a private address, i.e.
+		// Docker hides their real address.
+		"hidden_clients": s.App.Watch.Report(),
 	})
 }
 
@@ -586,6 +590,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		"ban_minutes":      st.GetInt(store.KeyBanMinutes, 30),
 		"ipv4":             st.Get(store.KeyPublicIPv4),
 		"ipv6":             st.Get(store.KeyPublicIPv6),
+		"outbound_ipv6":    st.GetBool(store.KeyOutboundIPv6),
 		"db_driver":        s.App.DB.Dialect().String(),
 		"proxy_mode":       st.ProxyMode(),
 		"trusted_proxies":  st.TrustedProxies(),
@@ -605,6 +610,7 @@ func (s *Server) handleSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 		BanMinutes     *int    `json:"ban_minutes"`
 		IPv4           *string `json:"ipv4"`
 		IPv6           *string `json:"ipv6"`
+		OutboundIPv6   *bool   `json:"outbound_ipv6"`
 		ProxyMode      *string `json:"proxy_mode"`
 		TrustedProxies *string `json:"trusted_proxies"`
 	}
@@ -680,6 +686,29 @@ func (s *Server) handleSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		kv[store.KeyPublicIPv6] = *in.IPv6
+		if *in.IPv6 == "" {
+			// Without an IPv6 address there is nothing to send from.
+			kv[store.KeyOutboundIPv6] = ""
+		}
+	}
+	if in.OutboundIPv6 != nil {
+		switch on, was := *in.OutboundIPv6, s.App.Store.GetBool(store.KeyOutboundIPv6); {
+		case on && !was:
+			if v6, ok := kv[store.KeyPublicIPv6]; (ok && v6 == "") || (!ok && s.App.Store.Get(store.KeyPublicIPv6) == "") {
+				writeError(w, http.StatusBadRequest, "要用 IPv6 发信，先填写服务器的公网 IPv6 地址")
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+			err := s.App.VerifyIPv6Sending(ctx)
+			cancel()
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			kv[store.KeyOutboundIPv6] = "1"
+		case !on:
+			kv[store.KeyOutboundIPv6] = ""
+		}
 	}
 	if err := proxySettings(in.ProxyMode, in.TrustedProxies, kv); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())

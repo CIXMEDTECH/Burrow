@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { AccessMode } from "@/components/AccessMode";
 import { CertList } from "@/components/CertList";
 import { EnvList } from "@/components/EnvList";
-import { Button, Card, Dialog, ErrorText, Rows, Segmented, Spinner, StatusBadge, TextField, useToast } from "@/components/glass";
+import { Button, Card, Dialog, ErrorText, Rows, Segmented, Spinner, StatusBadge, Switch, TextField, useToast } from "@/components/glass";
 import { get, post, put } from "@/lib/api";
 import { duration } from "@/lib/format";
 import type { CertStatus, EnvCheck, ProxyMode, Settings as SettingsData, SystemInfo } from "@/lib/types";
@@ -60,12 +60,39 @@ export function Settings() {
             />
           )}
         </Section>
-        <Section title="服务器公网 IP" note="DNS 检查和推荐记录会用到它。服务器换了 IP 时改这里。" initial={{ ipv4: data.ipv4, ipv6: data.ipv6 }} onSaved={saved}>
+        <Section
+          title="公网 IP 和 IPv6"
+          note="DNS 检查和推荐记录会用到这些地址，服务器换了 IP 时改这里。"
+          initial={{ ipv4: data.ipv4, ipv6: data.ipv6, outbound_ipv6: data.outbound_ipv6 ? "1" : "" }}
+          toBody={(v) => ({ ipv4: v.ipv4 || undefined, ipv6: v.ipv6, outbound_ipv6: v.outbound_ipv6 === "1" })}
+          onSaved={saved}
+        >
           {(v, set) => (
-            <div className="grid gap-3 sm:grid-cols-2">
-              <TextField label="IPv4" value={v.ipv4} onChange={(e) => set({ ipv4: e.target.value.trim() })} />
-              <TextField label="IPv6（可选）" value={v.ipv6} onChange={(e) => set({ ipv6: e.target.value.trim() })} placeholder="不使用" />
-            </div>
+            <>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <TextField label="IPv4" value={v.ipv4} onChange={(e) => set({ ipv4: e.target.value.trim() })} />
+                <TextField
+                  label="IPv6（可选）"
+                  value={v.ipv6}
+                  onChange={(e) => {
+                    const ipv6 = e.target.value.trim();
+                    set(ipv6 ? { ipv6 } : { ipv6, outbound_ipv6: "" });
+                  }}
+                  placeholder="不使用"
+                  spellCheck={false}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-4 pt-1">
+                <div>
+                  <p className="text-[15px] font-medium">用 IPv6 发信</p>
+                  <p className="text-[13px] text-label-2">
+                    默认只用 IPv4 发信，最稳妥。Gmail 等对 IPv6 来信要求更严，打开前要先在服务商后台把这个 IPv6 的反向解析（PTR）设成{" "}
+                    <span className="font-mono">{data.mail_host}</span>，并给它加上 AAAA 记录。保存时会自动检查，不通过不会打开。
+                  </p>
+                </div>
+                <Switch label="用 IPv6 发信" checked={v.outbound_ipv6 === "1"} disabled={!v.ipv6} onChange={(on) => set({ outbound_ipv6: on ? "1" : "" })} />
+              </div>
+            </>
           )}
         </Section>
         <Section

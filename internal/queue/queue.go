@@ -139,7 +139,7 @@ func (q *Queue) deliver(ctx context.Context, it *store.QueueItem) {
 	}
 	it.Attempts++
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	derr := Send(dctx, q.Store.MailHost(), it.MailFrom, it.RcptTo, msg)
+	derr := Send(dctx, q.Store.MailHost(), it.MailFrom, it.RcptTo, msg, q.Store.GetBool(store.KeyOutboundIPv6))
 	cancel()
 	if derr == nil {
 		it.Status = store.QueueSent
@@ -207,8 +207,13 @@ func LookupMX(ctx context.Context, domain string) ([]string, error) {
 	return hosts, nil
 }
 
-// Send delivers msg to one recipient over SMTP port 25.
-func Send(ctx context.Context, helo, from, rcpt string, msg []byte) error {
+// Send delivers msg to one recipient over SMTP port 25. Without ipv6 it
+// only connects over IPv4; with it, IPv6 is preferred where both work.
+func Send(ctx context.Context, helo, from, rcpt string, msg []byte, ipv6 bool) error {
+	network := "tcp4"
+	if ipv6 {
+		network = "tcp"
+	}
 	domain := util.DomainOf(rcpt)
 	if domain == "" {
 		return &DeliveryError{Permanent: true, Msg: "invalid recipient address " + rcpt}
@@ -219,7 +224,7 @@ func Send(ctx context.Context, helo, from, rcpt string, msg []byte) error {
 	}
 	var lastErr error
 	for _, host := range hosts {
-		err := sendTo(ctx, host, helo, from, rcpt, msg, true)
+		err := sendTo(ctx, network, host, helo, from, rcpt, msg, true)
 		if err == nil {
 			return nil
 		}
@@ -237,9 +242,9 @@ func Send(ctx context.Context, helo, from, rcpt string, msg []byte) error {
 
 type tlsFailure struct{ error }
 
-func sendTo(ctx context.Context, host, helo, from, rcpt string, msg []byte, tryTLS bool) error {
+func sendTo(ctx context.Context, network, host, helo, from, rcpt string, msg []byte, tryTLS bool) error {
 	d := net.Dialer{Timeout: 30 * time.Second}
-	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, "25"))
+	conn, err := d.DialContext(ctx, network, net.JoinHostPort(host, "25"))
 	if err != nil {
 		return &DeliveryError{Msg: fmt.Sprintf("%s: connect failed: %v", host, err)}
 	}
@@ -260,7 +265,7 @@ func sendTo(ctx context.Context, host, helo, from, rcpt string, msg []byte, tryT
 		// certificate cannot be verified.
 		if err := c.StartTLS(&tls.Config{ServerName: host, InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}); err != nil {
 			c.Close()
-			return sendTo(ctx, host, helo, from, rcpt, msg, false)
+			return sendTo(ctx, network, host, helo, from, rcpt, msg, false)
 		}
 	}
 	if err := c.Mail(from); err != nil {
