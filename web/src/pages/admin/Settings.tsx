@@ -186,13 +186,22 @@ function Hosts({ s, onSaved }: { s: SettingsData; onSaved: (s: SettingsData) => 
           主域名 <span className="font-mono text-label">{s.primary_domain}</span>。改了主机名之后，要把新主机名的 A 记录指向这台服务器，并更新 MX 记录，证书会自动重新申请。
         </>
       }
-      initial={{ mail_host: s.mail_host, web_host: s.web_host }}
+      initial={{ mail_host: s.mail_host, web_host: s.web_host, mail_host_aliases: s.mail_host_aliases ?? "" }}
       onSaved={onSaved}
     >
       {(v, set) => (
         <div className="grid gap-3 sm:grid-cols-2">
           <TextField label="收发邮件（MX、SMTP、IMAP）" value={v.mail_host} onChange={(e) => set({ mail_host: e.target.value.trim() })} spellCheck={false} />
           <TextField label="网页后台" value={v.web_host} onChange={(e) => set({ web_host: e.target.value.trim() })} spellCheck={false} />
+          <TextField
+            className="sm:col-span-2"
+            label="旧的邮件主机名（可选）"
+            placeholder="imap.example.com, smtp.example.com"
+            value={v.mail_host_aliases}
+            onChange={(e) => set({ mail_host_aliases: e.target.value })}
+            spellCheck={false}
+            hint="以前的邮局用 imap.xxx.com、smtp.xxx.com 这样分开的名字的话填在这里，用逗号隔开。Burrow 会给它们申请证书，已经设置好的手机和电脑不用改。新设备统一用上面的邮件主机名就行。记得把这些名字的 A 记录指向这台服务器。"
+          />
         </div>
       )}
     </Section>

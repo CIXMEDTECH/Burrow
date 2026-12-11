@@ -1,4 +1,4 @@
-import { Download, Send } from "lucide-react";
+import { Download, QrCode, Send } from "lucide-react";
 import { useState } from "react";
 import { Button, CopyButton, ErrorText, Spinner, TextField, useToast } from "@/components/glass";
 import { get, post } from "@/lib/api";
@@ -42,24 +42,69 @@ export function ClientSetup() {
             </li>
           ))}
         </ul>
-        <p className="mt-2 text-[13px] text-label-2">
+        {new Set(servers.map((s) => s.host)).size === 1 && (
+          <p className="mt-2 text-[13px] text-label-2">
+            收信和发信用的是同一个服务器名 {servers[0]?.host}，这是正常的，不需要另外的 imap. 或 smtp. 地址。
+          </p>
+        )}
+        <p className="mt-1 text-[13px] text-label-2">
           {cfg.needs_app_password
             ? "你开启了两步验证，邮件 App 里不能用登录密码，请在“我的账户”里生成应用专用密码。"
             : "密码就是你登录这个后台的密码。"}
         </p>
       </div>
+      <PhoneProfile />
+      <TestMail />
+    </div>
+  );
+}
+
+/** iPhone/Mac profile: scan a short-lived QR code on the phone, or download on this computer. */
+function PhoneProfile() {
+  const [link, setLink] = useState<{ url: string; qr: string; expires_at: number } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const show = async () => {
+    setErr("");
+    setBusy(true);
+    try {
+      setLink(await post("/api/account/mobileconfig/link", {}));
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const until = link ? new Date(link.expires_at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="text-[15px] font-medium">iPhone、iPad、Mac 一键配置</p>
       <div className="flex flex-wrap items-center gap-3">
+        <Button variant="glass" icon={<QrCode size={16} />} loading={busy} onClick={show}>
+          {link ? "重新生成二维码" : "用 iPhone 扫码安装"}
+        </Button>
         <a
           href="/api/account/mobileconfig"
           download
           className="glass-tinted inline-flex h-10 items-center gap-2 rounded-[12px] px-4 text-[15px] font-medium text-label"
         >
           <Download size={16} aria-hidden />
-          下载 iPhone / Mac 描述文件
+          在这台 Mac 上下载描述文件
         </a>
-        <span className="text-[13px] text-label-2">在 iPhone 或 Mac 上打开它，按提示安装，邮箱就配置好了。</span>
       </div>
-      <TestMail />
+      {link && (
+        <div className="flex flex-wrap items-center gap-4 rounded-[14px] border border-separator bg-surface p-4">
+          <img src={link.qr} alt="安装描述文件的二维码" className="h-44 w-44 rounded-[12px] bg-white p-2" />
+          <ol className="flex min-w-56 flex-1 list-decimal flex-col gap-1 pl-5 text-[15px]">
+            <li>用 iPhone 相机扫这个二维码，在 Safari 里打开。</li>
+            <li>点“允许”下载，然后打开“设置”，点顶部的“已下载描述文件”安装。</li>
+            <li>安装时会问邮箱密码（开了两步验证就填应用专用密码），填好后打开“邮件”就能收发了。</li>
+            <li className="list-none text-[13px] text-label-2">二维码 {until} 前有效，只能给你自己的邮箱用。重复安装不会多出一个账户。</li>
+          </ol>
+        </div>
+      )}
+      <ErrorText>{err}</ErrorText>
+      <p className="text-[13px] text-label-2">安卓手机和其他邮件 App：添加账户时选“其他”或“IMAP”，按上面的设置填写。</p>
     </div>
   );
 }

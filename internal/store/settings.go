@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"strconv"
+	"strings"
 )
 
 // Setting keys. All runtime configuration is stored here.
@@ -12,17 +13,21 @@ const (
 	KeySetupStep     = "setup.step"
 	KeyPrimaryDomain = "domain.primary"
 	KeyMailHost      = "host.mail"
-	KeyWebHost       = "host.web"
-	KeyACMECA        = "acme.ca" // "production" or "staging"
-	KeyACMEEmail     = "acme.email"
-	KeyCFToken       = "cloudflare.token"
-	KeyMaxMessageMB  = "smtp.max_message_mb"
-	KeyPublicIPv4    = "net.ipv4"
-	KeyPublicIPv6    = "net.ipv6"
-	KeyBanThreshold  = "security.ban_threshold"
-	KeyBanMinutes    = "security.ban_minutes"
-	KeySecret        = "install.secret"
-	KeyDefaultQuota  = "mailbox.default_quota_mb"
+	// Extra names for the mail ports, e.g. imap.example.com and
+	// smtp.example.com left over from a previous mail server, so that
+	// devices set up with them keep working. Comma separated.
+	KeyMailHostAliases = "host.mail_aliases"
+	KeyWebHost         = "host.web"
+	KeyACMECA          = "acme.ca" // "production" or "staging"
+	KeyACMEEmail       = "acme.email"
+	KeyCFToken         = "cloudflare.token"
+	KeyMaxMessageMB    = "smtp.max_message_mb"
+	KeyPublicIPv4      = "net.ipv4"
+	KeyPublicIPv6      = "net.ipv6"
+	KeyBanThreshold    = "security.ban_threshold"
+	KeyBanMinutes      = "security.ban_minutes"
+	KeySecret          = "install.secret"
+	KeyDefaultQuota    = "mailbox.default_quota_mb"
 	// How browsers reach the web console: ProxyDirect, ProxyCloudflare or
 	// ProxyCustom. Only affects the web console, never the mail ports.
 	KeyProxyMode      = "web.proxy_mode"
@@ -147,6 +152,17 @@ func (s *Store) SetupDone() bool { return s.GetBool(KeySetupDone) }
 
 // MailHost returns the mail hostname (MX / SMTP / IMAP).
 func (s *Store) MailHost() string { return s.Get(KeyMailHost) }
+
+// MailHostAliases returns the extra mail hostnames.
+func (s *Store) MailHostAliases() []string {
+	var out []string
+	for _, h := range strings.FieldsFunc(s.Get(KeyMailHostAliases), func(r rune) bool { return r == ',' || r == ' ' || r == '\n' }) {
+		if h != "" {
+			out = append(out, h)
+		}
+	}
+	return out
+}
 
 // WebHost returns the web hostname.
 func (s *Store) WebHost() string { return s.Get(KeyWebHost) }

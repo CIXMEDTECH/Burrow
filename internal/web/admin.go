@@ -2,9 +2,11 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -579,22 +581,23 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		acme = "production"
 	}
 	writeJSON(w, map[string]any{
-		"primary_domain":   st.Get(store.KeyPrimaryDomain),
-		"mail_host":        st.MailHost(),
-		"web_host":         st.WebHost(),
-		"acme_ca":          acme,
-		"acme_email":       st.Get(store.KeyACMEEmail),
-		"cf_token":         maskToken(st.Get(store.KeyCFToken)),
-		"max_message_mb":   st.GetInt(store.KeyMaxMessageMB, 50),
-		"default_quota_mb": st.GetInt(store.KeyDefaultQuota, 0),
-		"ban_threshold":    st.GetInt(store.KeyBanThreshold, 10),
-		"ban_minutes":      st.GetInt(store.KeyBanMinutes, 30),
-		"ipv4":             st.Get(store.KeyPublicIPv4),
-		"ipv6":             st.Get(store.KeyPublicIPv6),
-		"outbound_ipv6":    st.GetBool(store.KeyOutboundIPv6),
-		"db_driver":        s.App.DB.Dialect().String(),
-		"proxy_mode":       st.ProxyMode(),
-		"trusted_proxies":  st.TrustedProxies(),
+		"primary_domain":    st.Get(store.KeyPrimaryDomain),
+		"mail_host":         st.MailHost(),
+		"web_host":          st.WebHost(),
+		"mail_host_aliases": strings.Join(st.MailHostAliases(), ", "),
+		"acme_ca":           acme,
+		"acme_email":        st.Get(store.KeyACMEEmail),
+		"cf_token":          maskToken(st.Get(store.KeyCFToken)),
+		"max_message_mb":    st.GetInt(store.KeyMaxMessageMB, 50),
+		"default_quota_mb":  st.GetInt(store.KeyDefaultQuota, 0),
+		"ban_threshold":     st.GetInt(store.KeyBanThreshold, 10),
+		"ban_minutes":       st.GetInt(store.KeyBanMinutes, 30),
+		"ipv4":              st.Get(store.KeyPublicIPv4),
+		"ipv6":              st.Get(store.KeyPublicIPv6),
+		"outbound_ipv6":     st.GetBool(store.KeyOutboundIPv6),
+		"db_driver":         s.App.DB.Dialect().String(),
+		"proxy_mode":        st.ProxyMode(),
+		"trusted_proxies":   st.TrustedProxies(),
 	})
 }
 
@@ -602,6 +605,7 @@ func (s *Server) handleSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		MailHost       *string `json:"mail_host"`
 		WebHost        *string `json:"web_host"`
+		MailAliases    *string `json:"mail_host_aliases"`
 		ACMECA         *string `json:"acme_ca"`
 		ACMEEmail      *string `json:"acme_email"`
 		CFToken        *string `json:"cf_token"`
@@ -634,6 +638,36 @@ func (s *Server) handleSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if !host(in.MailHost, store.KeyMailHost, "邮件主机名") || !host(in.WebHost, store.KeyWebHost, "网页主机名") {
 		return
+	}
+	if in.MailAliases != nil {
+		mailHost, webHost := s.App.Store.MailHost(), s.App.Store.WebHost()
+		if v, ok := kv[store.KeyMailHost]; ok {
+			mailHost = v
+		}
+		if v, ok := kv[store.KeyWebHost]; ok {
+			webHost = v
+		}
+		var list []string
+		for _, h := range strings.FieldsFunc(*in.MailAliases, func(r rune) bool { return r == ',' || r == '，' || r == ' ' || r == '\n' || r == ';' }) {
+			n, err := util.NormalizeDomain(h)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("旧的邮件主机名 %q 格式不对", h))
+				return
+			}
+			if n == mailHost || slices.Contains(list, n) {
+				continue
+			}
+			if n == webHost {
+				writeError(w, http.StatusBadRequest, "旧的邮件主机名不能和网页主机名相同")
+				return
+			}
+			list = append(list, n)
+		}
+		if len(list) > 10 {
+			writeError(w, http.StatusBadRequest, "旧的邮件主机名最多 10 个")
+			return
+		}
+		kv[store.KeyMailHostAliases] = strings.Join(list, ",")
 	}
 	if in.ACMECA != nil {
 		if *in.ACMECA != "production" && *in.ACMECA != "staging" {

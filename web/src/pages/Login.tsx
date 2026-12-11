@@ -13,7 +13,7 @@ export function Login() {
   const [code, setCode] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
-  const from = (loc.state as any)?.from ?? "/";
+  const from = (loc.state as any)?.from ?? "/mail";
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();

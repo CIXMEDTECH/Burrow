@@ -99,6 +99,11 @@ func (s *Server) httpHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		st := s.App.Store
 		web := st.WebHost()
+		// Mail clients look for their settings over plain HTTP too.
+		if isAutoconfigPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if s.fromProxy(r) && (s.isHTTPS(r) || st.ProxyMode() == store.ProxyCustom) {
 			next.ServeHTTP(w, r)
 			return
@@ -121,7 +126,7 @@ func (s *Server) httpsHandler(next http.Handler) http.Handler {
 		st := s.App.Store
 		host := hostOnly(r.Host)
 		web := st.WebHost()
-		if web != "" && host == st.MailHost() && host != web && !strings.HasPrefix(r.URL.Path, "/.well-known/") && !strings.HasPrefix(r.URL.Path, "/mail/") {
+		if web != "" && host == st.MailHost() && host != web && !strings.HasPrefix(r.URL.Path, "/.well-known/") && !isAutoconfigPath(r.URL.Path) {
 			http.Redirect(w, r, "https://"+web+r.URL.RequestURI(), http.StatusFound)
 			return
 		}
@@ -137,6 +142,7 @@ func (s *Server) routes() http.Handler {
 	s.setupRoutes(mux)
 	s.authRoutes(mux)
 	s.accountRoutes(mux)
+	s.mailRoutes(mux)
 	s.adminRoutes(mux)
 	mux.HandleFunc("GET /api/status", s.handleStatus)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {

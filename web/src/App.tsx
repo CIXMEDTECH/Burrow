@@ -15,6 +15,7 @@ import { Logs } from "@/pages/admin/Logs";
 import { Security } from "@/pages/admin/Security";
 import { Settings } from "@/pages/admin/Settings";
 import { Account } from "@/pages/Account";
+import { MailApp } from "@/pages/mail/MailApp";
 
 export type ServerStatus = {
   setup_done: boolean;
@@ -53,6 +54,7 @@ function Boot() {
     <Routes>
       <Route path="/setup" element={<Setup status={status} />} />
       <Route path="/login" element={<Login />} />
+      <Route path="/mail" element={<MailApp />} />
       <Route element={<Shell />}>
         <Route index element={<Overview />} />
         <Route path="domains" element={<Domains />} />

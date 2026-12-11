@@ -254,7 +254,7 @@ func (m *Mailstore) RenameFolder(ctx context.Context, mailboxID int64, oldName, 
 	if err != nil {
 		return err
 	}
-	return m.DB.InTx(ctx, func(tx *db.Tx) error {
+	err = m.DB.InTx(ctx, func(tx *db.Tx) error {
 		for _, f := range all {
 			var n string
 			switch {
@@ -271,6 +271,16 @@ func (m *Mailstore) RenameFolder(ctx context.Context, mailboxID int64, oldName, 
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	// RFC 3501 6.3.5: create the superior names the new name needs.
+	if i := strings.LastIndexByte(newName, Delim); i > 0 {
+		if err := m.CreateFolder(ctx, mailboxID, newName[:i], ""); err != nil && err != ErrFolderExists {
+			return err
+		}
+	}
+	return nil
 }
 
 // SetSubscribed changes a folder's subscription.

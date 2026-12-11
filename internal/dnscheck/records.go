@@ -36,6 +36,7 @@ type Params struct {
 	Primary      bool // include host A/AAAA records and PTR
 	MailHost     string
 	WebHost      string
+	MailAliases  []string // extra names for the mail ports (old imap./smtp. names)
 	IPv4, IPv6   net.IP
 	DKIMSelector string
 	DKIMPublic   string
@@ -79,12 +80,28 @@ func Expected(p Params) []Record {
 			}
 		}
 	}
+	// Old names kept for devices that were set up with them; they live
+	// in whichever hosted domain they belong to.
+	for _, h := range p.MailAliases {
+		if h != p.Domain && !strings.HasSuffix(h, "."+p.Domain) {
+			continue
+		}
+		if p.IPv4 != nil {
+			add(Record{Type: "A", FQDN: h, Value: p.IPv4.String(), Purpose: "旧的邮件主机名，让已经设置好的手机和电脑继续能用", Required: true})
+		}
+		if p.IPv6 != nil {
+			add(Record{Type: "AAAA", FQDN: h, Value: p.IPv6.String(), Purpose: "旧的邮件主机名的 IPv6 地址", Required: false})
+		}
+	}
 	add(Record{Type: "MX", FQDN: p.Domain, Value: p.MailHost, Priority: 10, Purpose: "告诉别的邮件服务器往哪里投递", Required: true})
 	add(Record{Type: "TXT", FQDN: p.Domain, Value: "v=spf1 mx -all", Purpose: "SPF：只允许这台服务器代表这个域名发信", Required: true})
 	if p.DKIMPublic != "" {
 		add(Record{Type: "TXT", FQDN: p.DKIMSelector + "._domainkey." + p.Domain, Value: dkimkeys.TXTRecord(p.DKIMPublic), Purpose: "DKIM 公钥：收件方用它验证你的签名", Required: true})
 	}
 	add(Record{Type: "TXT", FQDN: "_dmarc." + p.Domain, Value: "v=DMARC1; p=quarantine; rua=mailto:postmaster@" + p.Domain, Purpose: "DMARC：告诉收件方怎么处理冒充你的邮件", Required: true})
+	if p.IPv4 != nil {
+		add(Record{Type: "A", FQDN: "autoconfig." + p.Domain, Value: p.IPv4.String(), Purpose: "Thunderbird 等邮件 App 输入地址和密码后自动填好服务器设置", Required: false})
+	}
 	add(Record{Type: "SRV", FQDN: "_submissions._tcp." + p.Domain, Value: "0 1 465 " + p.MailHost, Priority: 0, Purpose: "邮件客户端自动找到发信服务器", Required: false})
 	add(Record{Type: "SRV", FQDN: "_imaps._tcp." + p.Domain, Value: "0 1 993 " + p.MailHost, Priority: 0, Purpose: "邮件客户端自动找到收信服务器", Required: false})
 	if p.Primary && p.IPv4 != nil {

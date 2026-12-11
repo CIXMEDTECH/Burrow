@@ -13,11 +13,12 @@ Burrow is an open-source, self-hosted mail server that you deploy with Docker an
 - **TLS everywhere:** certificates from Let's Encrypt for the mail host and the web host, renewed automatically. HTTP validation by default, DNS validation when you add a Cloudflare token.
 - **Domains, mailboxes and aliases:** any number of domains, per-mailbox quotas, aliases that forward to local or external addresses, `+tag` subaddressing, optional catch-all.
 - **Setup wizard:** checks ports and outbound port 25, detects the public IP, shows every DNS record with copy buttons and checks them live, writes them for you through the Cloudflare API, gets certificates, creates the first admin.
-- **Admin console:** overview, domains with live DNS status, mailboxes, aliases, outbound queue, logs, banned IPs and settings. Every user also gets an account page with 2FA (TOTP), app passwords, mail app settings and an iPhone/Mac configuration profile.
+- **Webmail:** every user reads and sends mail in the browser at `https://<web host>/mail`: folders, search, HTML mail in a script-free sandbox with remote images blocked by default, attachments, reply, forward, drafts, Bcc and sending from aliases. Same mail store as IMAP.
+- **Admin console:** overview, domains with live DNS status, mailboxes, aliases, outbound queue, logs, banned IPs and settings. Every user also gets an account page with 2FA (TOTP), app passwords, mail app settings and an iPhone/Mac configuration profile (download it, or scan a QR code with the phone). IMAP and SMTP share one hostname; old `imap.`/`smtp.` names from a previous server can be kept as aliases.
 - **Safety:** a one-time setup link printed in the container log, login brute-force protection across web, IMAP and SMTP, app passwords required for mail apps once 2FA is on.
 - **Storage:** SQLite by default; switch to PostgreSQL from the wizard or the settings page and Burrow migrates the data for you.
 
-Webmail, Rspamd spam filtering, backups and monitoring are planned for later releases; see [docs/FEATURES.md](docs/FEATURES.md).
+Rspamd spam filtering, backups and monitoring are planned for later releases; see [docs/FEATURES.md](docs/FEATURES.md).
 
 ## Before you start
 
@@ -237,6 +238,10 @@ Burrow 是一个开源的自建邮局，用 Docker 部署，全部配置都在�
 注意：服务器要能连出 25 端口（很多云服务商默认封锁，需要提工单解封），防火墙要放行 25、80、443、465、587、993。建议在 VPS 服务商后台把 IP 的反向解析设成邮件主机名。所有数据都在 `./data` 文件夹里，备份时打包这个文件夹即可。
 
 IPv6：只有 IPv4 也完全可以用。服务器有 IPv6 的话，在向导或设置里填上地址，Burrow 会生成 AAAA 记录。同时要让容器也有 IPv6，否则 IPv6 来信在 Burrow 看来都来自 Docker 网关，做不了 SPF 检查也封禁不了暴力破解（服务器检查和概览页会提醒）。两种办法：Docker 27 及以上在 `docker-compose.yml` 末尾加上 `networks: default: enable_ipv6: true` 后执行 `docker compose down && docker compose up -d`；或者把 `ports:` 换成 `network_mode: host`。发信默认只用 IPv4；要用 IPv6 发信，先在服务商后台把 IPv6 的反向解析设成邮件主机名、加好 AAAA 记录，再到设置里打开“用 IPv6 发信”，保存时会自动检查。详见上面的 “IPv6”。
+
+网页邮箱：每个邮箱用户登录 `https://网页主机名/mail` 就能在浏览器里收发信，和手机、电脑上的邮件 App 看到的是同一份邮件。
+
+手机和邮件 App：收信（IMAP 993）和发信（SMTP 465 或 587）都用同一个邮件主机名，比如 `mail.xxx.com`，不需要另外的 `imap.xxx.com`、`smtp.xxx.com`。iPhone、iPad、Mac 在“我的账户”里扫码或下载描述文件一键安装；安卓和其他 App 按页面上列出的设置手动填写。以前的邮局用分开的名字、设备上已经填好了的话，在“设置 → 主机名 → 旧的邮件主机名”里填上这些名字，并把它们的 A 记录指向这台服务器，旧设备不用改。网页后台放在自己的反向代理后面时，想让 Thunderbird 自动配置，把 `autoconfig.你的域名` 也转发给 Burrow。
 
 网页后台可以直接访问（默认），也可以放在 Cloudflare（橙色云朵）或你自己的 Nginx/Caddy 后面，在向导的“网页后台的访问方式”或后台设置里选择，详见上面的 “Web console behind Cloudflare or a reverse proxy”。邮件主机名永远不能经过代理。
 

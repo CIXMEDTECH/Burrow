@@ -1,11 +1,11 @@
 import {
-  Activity, AtSign, Globe, Inbox, LayoutGrid, LogOut, Menu, Send, Settings as SettingsIcon, ShieldCheck, UserRound, X,
+  Activity, AtSign, Globe, Inbox, LayoutGrid, LogOut, Mail, Menu, Send, Settings as SettingsIcon, ShieldCheck, UserRound, X,
 } from "lucide-react";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
+import { useEffect, useState, type ReactNode } from "react";
+import { NavLink, Navigate, Outlet, useLocation, useNavigate } from "react-router";
 import { Button, Spinner, cn } from "@/components/glass";
-import { ApiError, get, post } from "@/lib/api";
-import { MeContext, type Me } from "@/lib/session";
+import { post } from "@/lib/api";
+import { MeContext, useLoadMe } from "@/lib/session";
 
 const adminNav = [
   { to: "/", label: "概览", icon: LayoutGrid, end: true },
@@ -28,20 +28,10 @@ export function Logo() {
 }
 
 export function Shell() {
-  const [me, setMe] = useState<Me | null>(null);
+  const { me, reload } = useLoadMe();
   const [open, setOpen] = useState(false);
   const nav = useNavigate();
   const loc = useLocation();
-
-  const reload = useCallback(() => {
-    get<Me>("/api/me")
-      .then(setMe)
-      .catch((e) => {
-        if (e instanceof ApiError && e.status === 401) nav("/login", { replace: true, state: { from: loc.pathname } });
-      });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  useEffect(reload, [reload]);
   useEffect(() => setOpen(false), [loc.pathname]);
 
   if (!me) {
@@ -51,9 +41,9 @@ export function Shell() {
       </div>
     );
   }
-  // Regular users only have their account page.
+  // Regular users only have their mail and their account page here.
   if (!me.is_admin && loc.pathname !== "/account") {
-    nav("/account", { replace: true });
+    return <Navigate to="/mail" replace />;
   }
   const items = me.is_admin ? adminNav : [];
 
@@ -63,6 +53,10 @@ export function Shell() {
         <Logo />
         <Button className="lg:hidden" size="sm" variant="glass" iconOnly aria-label="关闭菜单" icon={<X size={16} />} onClick={() => setOpen(false)} />
       </div>
+      <SideLink to="/mail" icon={<Mail size={18} aria-hidden />}>
+        邮件
+      </SideLink>
+      {items.length > 0 && <p className="px-3 pt-3 pb-1 text-[12px] font-semibold text-label-2">管理</p>}
       {items.map((it) => (
         <SideLink key={it.to} to={it.to} end={it.end} icon={<it.icon size={18} aria-hidden />}>
           {it.label}

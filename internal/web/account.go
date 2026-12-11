@@ -1,11 +1,16 @@
 package web
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"html"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"burrow/internal/auth"
 	"burrow/internal/store"
@@ -23,6 +28,8 @@ func (s *Server) accountRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/account/app-passwords/{id}", s.requireUser(s.handleAppPasswordDelete))
 	mux.HandleFunc("GET /api/account/client-config", s.requireUser(s.handleClientConfig))
 	mux.HandleFunc("GET /api/account/mobileconfig", s.requireUser(s.handleMobileconfig))
+	mux.HandleFunc("POST /api/account/mobileconfig/link", s.requireUser(s.handleMobileconfigLink))
+	mux.HandleFunc("GET /mobileconfig/{token}", s.handleMobileconfigToken)
 	mux.HandleFunc("POST /api/account/test-mail", s.requireUser(s.handleTestMail))
 }
 
@@ -204,15 +211,20 @@ func uuid() string {
 	return strings.ToUpper(t[0:8] + "-" + t[8:12] + "-4" + t[13:16] + "-a" + t[17:20] + "-" + t[20:32])
 }
 
-func (s *Server) handleMobileconfig(w http.ResponseWriter, r *http.Request) {
-	mb := userFrom(r)
-	host := html.EscapeString(s.App.Store.MailHost())
+// mobileconfig is an Apple configuration profile that adds the mailbox to
+// iOS / iPadOS / macOS Mail. It holds no password: the device asks for it
+// while installing. The identifiers stay the same for an address, so
+// installing it again replaces the account instead of adding a second one.
+func (s *Server) mobileconfig(mb *store.Mailbox) []byte {
+	mailHost := s.App.Store.MailHost()
+	host := html.EscapeString(mailHost)
 	addr := html.EscapeString(mb.Address())
 	name := html.EscapeString(mb.DisplayName)
 	if name == "" {
 		name = addr
 	}
-	profile := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+	id := html.EscapeString(reverseDNS(mailHost) + ".burrow." + strings.ReplaceAll(mb.Address(), "@", ".at."))
+	return []byte(fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -236,25 +248,104 @@ func (s *Server) handleMobileconfig(w http.ResponseWriter, r *http.Request) {
 			<key>OutgoingPasswordSameAsIncomingPassword</key><true/>
 			<key>PayloadDescription</key><string>Burrow mail account</string>
 			<key>PayloadDisplayName</key><string>%[1]s</string>
-			<key>PayloadIdentifier</key><string>burrow.%[2]s.mail.%[4]s</string>
+			<key>PayloadIdentifier</key><string>%[4]s.account</string>
 			<key>PayloadType</key><string>com.apple.mail.managed</string>
-			<key>PayloadUUID</key><string>%[4]s</string>
+			<key>PayloadUUID</key><string>%[5]s</string>
 			<key>PayloadVersion</key><integer>1</integer>
 			<key>SMIMEEnabled</key><false/>
 		</dict>
 	</array>
+	<key>PayloadDescription</key><string>把 %[1]s 添加到“邮件”App。安装时会要求输入邮箱密码。</string>
 	<key>PayloadDisplayName</key><string>%[1]s</string>
-	<key>PayloadIdentifier</key><string>burrow.%[2]s.%[5]s</string>
+	<key>PayloadIdentifier</key><string>%[4]s</string>
+	<key>PayloadOrganization</key><string>%[2]s</string>
 	<key>PayloadRemovalDisallowed</key><false/>
 	<key>PayloadType</key><string>Configuration</string>
-	<key>PayloadUUID</key><string>%[5]s</string>
+	<key>PayloadUUID</key><string>%[6]s</string>
 	<key>PayloadVersion</key><integer>1</integer>
 </dict>
 </plist>
-`, addr, host, name, uuid(), uuid())
+`, addr, host, name, id, uuid(), uuid()))
+}
+
+func reverseDNS(host string) string {
+	parts := strings.Split(host, ".")
+	for i, j := 0, len(parts)-1; i < j; i, j = i+1, j-1 {
+		parts[i], parts[j] = parts[j], parts[i]
+	}
+	return strings.Join(parts, ".")
+}
+
+func (s *Server) writeMobileconfig(w http.ResponseWriter, mb *store.Mailbox) {
 	w.Header().Set("Content-Type", "application/x-apple-aspen-config")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.mobileconfig"`, strings.ReplaceAll(mb.Address(), "@", "_at_")))
-	w.Write([]byte(profile))
+	w.Header().Set("Content-Disposition", attachmentDisposition(strings.ReplaceAll(mb.Address(), "@", "_at_")+".mobileconfig"))
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Write(s.mobileconfig(mb))
+}
+
+func (s *Server) handleMobileconfig(w http.ResponseWriter, r *http.Request) {
+	s.writeMobileconfig(w, userFrom(r))
+}
+
+// A phone usually is not signed in to the web console, so the account
+// page shows a QR code with a short-lived link to the profile instead.
+const mobileconfigTTL = 15 * time.Minute
+
+func (s *Server) signedToken(purpose string, id int64, ttl time.Duration) string {
+	payload := fmt.Sprintf("%d.%d", id, time.Now().Add(ttl).Unix())
+	mac := hmac.New(sha256.New, []byte(s.App.Store.Get(store.KeySecret)))
+	mac.Write([]byte(purpose + ":" + payload))
+	return payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func (s *Server) checkSignedToken(purpose, t string) (int64, bool) {
+	parts := strings.Split(t, ".")
+	if len(parts) != 3 {
+		return 0, false
+	}
+	mac := hmac.New(sha256.New, []byte(s.App.Store.Get(store.KeySecret)))
+	mac.Write([]byte(purpose + ":" + parts[0] + "." + parts[1]))
+	if !hmac.Equal([]byte(base64.RawURLEncoding.EncodeToString(mac.Sum(nil))), []byte(parts[2])) {
+		return 0, false
+	}
+	exp, _ := strconv.ParseInt(parts[1], 10, 64)
+	if time.Now().Unix() > exp {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(parts[0], 10, 64)
+	return id, err == nil
+}
+
+func (s *Server) handleMobileconfigLink(w http.ResponseWriter, r *http.Request) {
+	mb := userFrom(r)
+	scheme := "http"
+	if s.isHTTPS(r) {
+		scheme = "https"
+	}
+	link := scheme + "://" + r.Host + "/mobileconfig/" + s.signedToken("mobileconfig", mb.ID, mobileconfigTTL)
+	qr, err := auth.QRCode(link, 240)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"url": link, "qr": qr, "expires_at": time.Now().Add(mobileconfigTTL).Unix()})
+}
+
+func (s *Server) handleMobileconfigToken(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.checkSignedToken("mobileconfig", r.PathValue("token"))
+	var mb *store.Mailbox
+	if ok {
+		mb, _ = s.App.Store.MailboxByID(r.Context(), id)
+	}
+	if mb == nil || !mb.Active {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusGone)
+		io.WriteString(w, `<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>链接已过期</title>`+
+			`<body style="font:17px -apple-system,sans-serif;padding:32px;color:#1d1d1f"><h1 style="font-size:22px">这个链接已过期</h1>`+
+			`<p>请回到电脑上的“我的账户”页面，重新生成二维码再扫一次。</p></body>`)
+		return
+	}
+	s.writeMobileconfig(w, mb)
 }
 
 func (s *Server) handleTestMail(w http.ResponseWriter, r *http.Request) {
@@ -274,16 +365,34 @@ func (s *Server) handleTestMail(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true})
 }
 
-// handleAutoconfig serves Thunderbird-style autoconfiguration.
+// handleAutoconfig serves Thunderbird-style autoconfiguration (also used
+// by Thunderbird for Android / K-9 Mail, Evolution and others). Clients
+// fetch it from autoconfig.<domain>, which Burrow lists as an optional
+// DNS record; it is also served on port 80 because clients try plain HTTP
+// there when the name has no certificate.
 func (s *Server) handleAutoconfig(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	dom := ""
+	if addr := r.URL.Query().Get("emailaddress"); addr != "" {
+		if _, d, err := util.SplitAddress(addr); err == nil {
+			dom = d
+		}
+	}
+	if dom == "" {
+		dom = strings.TrimPrefix(hostOnly(r.Host), "autoconfig.")
+	}
+	if d, err := s.App.Store.DomainByName(ctx, dom); err != nil || !d.Active {
+		dom = s.App.Store.Get(store.KeyPrimaryDomain)
+	}
 	host := html.EscapeString(s.App.Store.MailHost())
-	dom := html.EscapeString(s.App.Store.Get(store.KeyPrimaryDomain))
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
 	fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
 <clientConfig version="1.1">
   <emailProvider id="%[2]s">
     <domain>%[2]s</domain>
-    <displayName>Burrow</displayName>
+    <displayName>%[2]s</displayName>
+    <displayShortName>%[2]s</displayShortName>
     <incomingServer type="imap">
       <hostname>%[1]s</hostname>
       <port>993</port>
@@ -298,7 +407,18 @@ func (s *Server) handleAutoconfig(w http.ResponseWriter, r *http.Request) {
       <authentication>password-cleartext</authentication>
       <username>%%EMAILADDRESS%%</username>
     </outgoingServer>
+    <outgoingServer type="smtp">
+      <hostname>%[1]s</hostname>
+      <port>587</port>
+      <socketType>STARTTLS</socketType>
+      <authentication>password-cleartext</authentication>
+      <username>%%EMAILADDRESS%%</username>
+    </outgoingServer>
   </emailProvider>
 </clientConfig>
-`, host, dom)
+`, host, html.EscapeString(dom))
+}
+
+func isAutoconfigPath(p string) bool {
+	return p == "/mail/config-v1.1.xml" || p == "/.well-known/autoconfig/mail/config-v1.1.xml"
 }

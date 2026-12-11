@@ -2,6 +2,24 @@
 
 All notable changes to Burrow are listed here. Versions follow [Semantic Versioning](https://semver.org/); release images are published as `ghcr.io/cixmedtech/burrow:<version>`.
 
+## Unreleased
+
+### Webmail
+
+- Every mailbox user can now read and send mail in the browser at `/mail` on the web host. Users without admin rights land there after logging in; admins reach it from the sidebar.
+- Folders with unread counts, search, multi-select, mark read/unread, flag, archive, junk, move, delete (to Trash, then for good), empty Trash and Junk, create, rename and delete folders.
+- Reading: HTML mail is shown in a sandboxed frame with no scripts, remote images are blocked until you allow them (once or always for that sender), inline `cid:` images and old charsets such as GBK display correctly, attachments download, the original message can be saved as `.eml`.
+- Writing: compose, reply, reply all and forward (with the original attachments), Cc and Bcc, attachments up to the message size limit, drafts, sending as one of your aliases. Sent mail is DKIM-signed and copied to Sent; local recipients get it at once.
+- The web and IMAP share the same mail store, so changes show up in phone and desktop apps.
+
+### Phone and mail app setup
+
+- The Apple profile now has a fixed identifier, so installing it again updates the account instead of adding a second one.
+- "用 iPhone 扫码安装": the account page shows a QR code with a 15-minute link, so the profile can be installed on the phone without logging in there.
+- Thunderbird-style autoconfig answers for every hosted domain (from `autoconfig.<domain>` or the address entered), works over plain HTTP on port 80, and lists port 587 (STARTTLS) next to 465. The DNS page suggests an optional `autoconfig.<domain>` record.
+- The setup page says that one hostname is used for both IMAP and SMTP.
+- New setting "旧的邮件主机名": old names such as `imap.xxx.com` and `smtp.xxx.com` from a previous mail server get certificates too, so devices set up with them keep working. Their A/AAAA records are listed on the DNS page.
+
 ## 0.1.1 (2026-12-10)
 
 ### IPv6

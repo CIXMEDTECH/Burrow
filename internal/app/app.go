@@ -168,12 +168,13 @@ func (a *App) Close() {
 
 // Hosts returns the hostnames that need certificates.
 func (a *App) Hosts() []string {
-	hosts := []string{a.Store.MailHost(), a.Store.WebHost()}
+	hosts := []string{a.Store.MailHost()}
 	// Behind the user's own reverse proxy the proxy holds the web
 	// certificate; Burrow only needs one for the mail ports.
-	if a.Store.ProxyMode() == store.ProxyCustom {
-		hosts = hosts[:1]
+	if a.Store.ProxyMode() != store.ProxyCustom {
+		hosts = append(hosts, a.Store.WebHost())
 	}
+	hosts = append(hosts, a.Store.MailHostAliases()...)
 	var out []string
 	for _, h := range hosts {
 		if h != "" && !slices.Contains(out, h) {
@@ -209,7 +210,7 @@ func (a *App) settingChanged(key string) {
 				a.Events.Error("smtp", "重启 SMTP 失败: %v", err)
 			}
 		}()
-	case store.KeyWebHost:
+	case store.KeyWebHost, store.KeyMailHostAliases:
 		go a.TLS.Manage(context.Background(), a.certHosts())
 	case store.KeyProxyMode, store.KeyACMECA, store.KeyCFToken, store.KeyACMEEmail:
 		// The challenge type depends on these, so start over.
@@ -668,7 +669,7 @@ func (a *App) DNSParams(d *store.Domain) dnscheck.Params {
 	v4, v6 := a.PublicIPs()
 	return dnscheck.Params{
 		Domain: d.Name, Primary: d.Name == a.Store.Get(store.KeyPrimaryDomain),
-		MailHost: a.Store.MailHost(), WebHost: a.Store.WebHost(),
+		MailHost: a.Store.MailHost(), WebHost: a.Store.WebHost(), MailAliases: a.Store.MailHostAliases(),
 		IPv4: v4, IPv6: v6, DKIMSelector: d.DKIMSelector, DKIMPublic: d.DKIMPublic,
 		WebViaCloudflare: a.Store.ProxyMode() == store.ProxyCloudflare,
 		OutboundIPv6:     a.Store.GetBool(store.KeyOutboundIPv6),

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"burrow/internal/delivery"
+	"burrow/internal/mailstore"
 	"burrow/internal/store"
 	"burrow/internal/util"
 )
@@ -27,7 +28,6 @@ func (a *App) SendText(ctx context.Context, from *store.Mailbox, to []string, su
 		}
 		rcpts = append(rcpts, n)
 	}
-	mailHost := a.Store.MailHost()
 	var b strings.Builder
 	fromHdr := from.Address()
 	if from.DisplayName != "" {
@@ -45,8 +45,30 @@ func (a *App) SendText(ctx context.Context, from *store.Mailbox, to []string, su
 	if !strings.HasSuffix(body, "\n") {
 		b.WriteString("\r\n")
 	}
-	msg := []byte(fmt.Sprintf("Received: by %s (Burrow) with HTTP; %s\r\n", mailHost, time.Now().Format(time.RFC1123Z)) + b.String())
-	msg = a.Sign(ctx, msg, from.Domain)
+	_, warn, err := a.Deliver(ctx, from, from.Address(), rcpts, []byte(b.String()))
+	if err == nil && warn != "" {
+		err = errors.New(warn)
+	}
+	return err
+}
+
+// Deliver sends a complete message (header and body) written in the web
+// client by mailbox from, with envelope sender envFrom, to rcpts. Like
+// mail submitted over SMTP, it is stamped and DKIM-signed; local
+// recipients get it right away and remote ones are queued. Every
+// recipient is checked before anything is delivered. It returns the
+// signed message, which the caller may keep in Sent. Once anything has
+// been delivered, problems with single local recipients (a full mailbox)
+// come back as warn instead of err, so the user does not send it again.
+func (a *App) Deliver(ctx context.Context, from *store.Mailbox, envFrom string, rcpts []string, msg []byte) (signed []byte, warn string, err error) {
+	if len(rcpts) == 0 {
+		return nil, "", errors.New("没有收件人")
+	}
+	if max := a.Store.MaxMessageBytes(); max > 0 && int64(len(msg)) > max {
+		return nil, "", fmt.Errorf("邮件太大（%.1f MB），最大 %.0f MB", float64(len(msg))/(1<<20), float64(max)/(1<<20))
+	}
+	stamp := fmt.Sprintf("Received: by %s (Burrow) with HTTP; %s\r\n", a.Store.MailHost(), time.Now().Format(time.RFC1123Z))
+	msg = a.Sign(ctx, append([]byte(stamp), msg...), util.DomainOf(envFrom))
 
 	var locals []delivery.Target
 	var remote []string
@@ -56,8 +78,10 @@ func (a *App) SendText(ctx context.Context, from *store.Mailbox, to []string, su
 		case errors.Is(err, delivery.ErrNotLocal):
 			remote = append(remote, rc)
 			continue
+		case errors.Is(err, delivery.ErrDisabled):
+			return nil, "", fmt.Errorf("邮箱 %s 已停用", rc)
 		case err != nil:
-			return fmt.Errorf("本服务器上没有 %s", rc)
+			return nil, "", fmt.Errorf("本服务器上没有 %s", rc)
 		}
 		for _, t := range targets {
 			if t.Mailbox != nil {
@@ -67,14 +91,37 @@ func (a *App) SendText(ctx context.Context, from *store.Mailbox, to []string, su
 			}
 		}
 	}
-	if len(locals) > 0 {
-		local := append([]byte("Return-Path: <"+from.Address()+">\r\n"), msg...)
-		if err := a.Deliverer.Route(ctx, from.Address(), locals, local, false, from.ID); err != nil {
-			return err
+	if len(remote) > 0 {
+		if err := a.Queue.Enqueue(ctx, envFrom, dedupe(remote), msg, from.ID); err != nil {
+			return nil, "", err
 		}
 	}
-	if len(remote) > 0 {
-		return a.Queue.Enqueue(ctx, from.Address(), remote, msg, from.ID)
+	if len(locals) > 0 {
+		local := append([]byte("Return-Path: <"+envFrom+">\r\n"), msg...)
+		if err := a.Deliverer.Route(ctx, envFrom, locals, local, false, from.ID); err != nil {
+			if len(remote) == 0 && len(locals) == 1 {
+				if errors.Is(err, mailstore.ErrQuotaExceeded) {
+					return nil, "", fmt.Errorf("%s 的邮箱已满，收不了信", locals[0].Mailbox.Address())
+				}
+				return nil, "", err
+			}
+			warn = "有的收件人没收到：" + err.Error()
+			if errors.Is(err, mailstore.ErrQuotaExceeded) {
+				warn = "有的收件人邮箱已满，没收到这封信"
+			}
+		}
 	}
-	return nil
+	return msg, warn, nil
+}
+
+func dedupe(in []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range in {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }

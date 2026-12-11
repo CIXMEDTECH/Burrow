@@ -152,6 +152,8 @@ export type Settings = {
   primary_domain: string;
   mail_host: string;
   web_host: string;
+  /** Comma-separated old mail hostnames (imap.x, smtp.x) still served with certificates. */
+  mail_host_aliases: string;
   acme_ca: "production" | "staging";
   acme_email: string;
   cf_token: string;
