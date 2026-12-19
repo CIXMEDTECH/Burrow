@@ -48,3 +48,43 @@ func TestHTMLToText(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestMarkdownToHTML(t *testing.T) {
+	src := "你好 **张三**，\n第二行\n\n- 一\n- [x] 完成\n\n```\ncode <b>\n```\n\n[链接](https://example.com) [坏](javascript:alert(1)) <script>x</script>\n\n-- \n小红 _产品_\n\n2026年12月19日 15:00，李四 <li@example.com> 写道：\n> 原文 *不是强调* <tag>\n> > 更早 https://a.example/x?y=1&z=2\n"
+	out := MarkdownToHTML(src)
+	for _, want := range []string{
+		"<strong", "张三</strong>", "第二行", "<br", "<ul", "☑ 完成", "&lt;script&gt;x&lt;/script&gt;",
+		"code &lt;b&gt;", `href="https://example.com"`, "color:#6e6e73", "小红 <em",
+		"原文 *不是强调* &lt;tag&gt;", "<blockquote", `href="https://a.example/x?y=1&amp;z=2"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	for _, bad := range []string{"javascript:", "<script", "<input", "omitted"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("unexpected %q in\n%s", bad, out)
+		}
+	}
+	if strings.Count(out, "<blockquote") != 2 {
+		t.Errorf("want 2 nested blockquotes:\n%s", out)
+	}
+}
+
+func TestBuildAlternative(t *testing.T) {
+	for _, files := range [][]File{nil, {{Name: "a.txt", ContentType: "text/plain", Data: []byte("hi")}}} {
+		d := &Draft{From: Address{Address: "a@example.com"}, To: []Address{{Address: "b@example.com"}}, Subject: "s", Text: "**粗体**", Files: files}
+		d.HTML = MarkdownToHTML(d.Text)
+		raw, err := d.Build()
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := Parse(raw)
+		if !strings.Contains(m.HTML, "<strong") || !strings.Contains(m.Text, "**粗体**") {
+			t.Fatalf("files=%d: html=%q text=%q\n%s", len(files), m.HTML, m.Text, raw)
+		}
+		if len(files) > 0 && len(m.Attachments) != 1 {
+			t.Fatalf("attachments: %+v", m.Attachments)
+		}
+	}
+}

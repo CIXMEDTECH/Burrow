@@ -18,19 +18,19 @@ import (
 )
 
 func (s *Server) accountRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/account/password", s.requireUser(s.handlePassword))
-	mux.HandleFunc("POST /api/account/profile", s.requireUser(s.handleProfile))
-	mux.HandleFunc("POST /api/account/totp/begin", s.requireUser(s.handleTOTPBegin))
-	mux.HandleFunc("POST /api/account/totp/enable", s.requireUser(s.handleTOTPEnable))
-	mux.HandleFunc("POST /api/account/totp/disable", s.requireUser(s.handleTOTPDisable))
-	mux.HandleFunc("GET /api/account/app-passwords", s.requireUser(s.handleAppPasswords))
-	mux.HandleFunc("POST /api/account/app-passwords", s.requireUser(s.handleAppPasswordCreate))
-	mux.HandleFunc("DELETE /api/account/app-passwords/{id}", s.requireUser(s.handleAppPasswordDelete))
-	mux.HandleFunc("GET /api/account/client-config", s.requireUser(s.handleClientConfig))
-	mux.HandleFunc("GET /api/account/mobileconfig", s.requireUser(s.handleMobileconfig))
-	mux.HandleFunc("POST /api/account/mobileconfig/link", s.requireUser(s.handleMobileconfigLink))
+	mux.HandleFunc("POST /api/account/password", s.requireOwner(s.handlePassword))
+	mux.HandleFunc("POST /api/account/profile", s.requireOwner(s.handleProfile))
+	mux.HandleFunc("POST /api/account/totp/begin", s.requireOwner(s.handleTOTPBegin))
+	mux.HandleFunc("POST /api/account/totp/enable", s.requireOwner(s.handleTOTPEnable))
+	mux.HandleFunc("POST /api/account/totp/disable", s.requireOwner(s.handleTOTPDisable))
+	mux.HandleFunc("GET /api/account/app-passwords", s.requireOwner(s.handleAppPasswords))
+	mux.HandleFunc("POST /api/account/app-passwords", s.requireOwner(s.handleAppPasswordCreate))
+	mux.HandleFunc("DELETE /api/account/app-passwords/{id}", s.requireOwner(s.handleAppPasswordDelete))
+	mux.HandleFunc("GET /api/account/client-config", s.requireOwner(s.handleClientConfig))
+	mux.HandleFunc("GET /api/account/mobileconfig", s.requireOwner(s.handleMobileconfig))
+	mux.HandleFunc("POST /api/account/mobileconfig/link", s.requireOwner(s.handleMobileconfigLink))
 	mux.HandleFunc("GET /mobileconfig/{token}", s.handleMobileconfigToken)
-	mux.HandleFunc("POST /api/account/test-mail", s.requireUser(s.handleTestMail))
+	mux.HandleFunc("POST /api/account/test-mail", s.requireOwner(s.handleTestMail))
 }
 
 func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {

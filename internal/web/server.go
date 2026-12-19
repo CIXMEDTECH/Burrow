@@ -144,6 +144,7 @@ func (s *Server) routes() http.Handler {
 	s.accountRoutes(mux)
 	s.mailRoutes(mux)
 	s.adminRoutes(mux)
+	s.impersonateRoutes(mux)
 	mux.HandleFunc("GET /api/status", s.handleStatus)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "没有这个接口")

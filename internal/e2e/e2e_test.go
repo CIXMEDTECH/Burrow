@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/smtp"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -45,26 +47,42 @@ type env struct {
 func start(t *testing.T) *env {
 	t.Helper()
 	t.Setenv("BURROW_ACME", "off")
-	addrs := app.Addrs{
-		SMTP: freePort(t), Submission: freePort(t), Submissions: freePort(t),
-		IMAP: freePort(t), HTTP: freePort(t), HTTPS: freePort(t),
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	a, err := app.Open(ctx, t.TempDir(), addrs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a.Store.SetMany(ctx, map[string]string{
-		store.KeyMailHost: "mail.example.test", store.KeyWebHost: "mailbox.example.test",
-		store.KeyPrimaryDomain: "example.test",
-	})
-	if err := a.StartMail(ctx); err != nil {
-		t.Fatal(err)
-	}
-	ws := web.New(a)
-	if err := ws.Start(); err != nil {
-		t.Fatal(err)
+	var (
+		a     *app.App
+		ws    *web.Server
+		addrs app.Addrs
+	)
+	// A port freePort found can be taken by another socket before the
+	// servers bind it; pick new ports and try again when that happens.
+	for try := 0; ; try++ {
+		addrs = app.Addrs{
+			SMTP: freePort(t), Submission: freePort(t), Submissions: freePort(t),
+			IMAP: freePort(t), HTTP: freePort(t), HTTPS: freePort(t),
+		}
+		actx, acancel := context.WithCancel(ctx)
+		t.Cleanup(acancel)
+		var err error
+		a, err = app.Open(actx, t.TempDir(), addrs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Store.SetMany(actx, map[string]string{
+			store.KeyMailHost: "mail.example.test", store.KeyWebHost: "mailbox.example.test",
+			store.KeyPrimaryDomain: "example.test",
+		})
+		if err = a.StartMail(actx); err == nil {
+			ws = web.New(a)
+			if err = ws.Start(); err == nil {
+				break
+			}
+		}
+		acancel()
+		a.Close()
+		if try == 3 || !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatal(err)
+		}
 	}
 	t.Cleanup(func() { ws.Shutdown(context.Background()); a.Close() })
 	if _, err := a.AddDomain(ctx, "example.test"); err != nil {

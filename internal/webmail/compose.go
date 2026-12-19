@@ -29,12 +29,20 @@ type Draft struct {
 	To, Cc, Bcc []Address
 	Subject     string
 	Text        string
-	InReplyTo   []string
-	References  []string
-	Files       []File
-	Date        time.Time
-	MessageID   string // without angle brackets; generated if empty
+	// HTML, when set, is sent next to Text as multipart/alternative.
+	HTML       string
+	InReplyTo  []string
+	References []string
+	Files      []File
+	Date       time.Time
+	MessageID  string // without angle brackets; generated if empty
+	// ComposeFormat is remembered in drafts (X-Burrow-Compose) so that
+	// the editor reopens them the way they were written.
+	ComposeFormat string
 }
+
+// ComposeHeader names the header that keeps a draft's compose format.
+const ComposeHeader = "X-Burrow-Compose"
 
 // ParseAddresses parses what the user typed into a recipient field:
 // addresses separated by commas, semicolons, spaces or new lines, with or
@@ -129,12 +137,25 @@ func (d *Draft) Build() ([]byte, error) {
 	if len(d.References) > 0 {
 		h.SetMsgIDList("References", d.References)
 	}
+	if d.ComposeFormat != "" {
+		h.Set(ComposeHeader, d.ComposeFormat)
+	}
 
 	text := strings.ReplaceAll(d.Text, "\r\n", "\n")
 	if !strings.HasSuffix(text, "\n") {
 		text += "\n"
 	}
 	var buf bytes.Buffer
+	if d.HTML != "" && len(d.Files) == 0 {
+		iw, err := mail.CreateInlineWriter(&buf, h)
+		if err != nil {
+			return nil, err
+		}
+		if err := d.writeAlternatives(iw, text); err != nil {
+			return nil, err
+		}
+		return buf.Bytes(), nil
+	}
 	if len(d.Files) == 0 {
 		h.SetContentType("text/plain", map[string]string{"charset": "utf-8"})
 		h.Set("Content-Transfer-Encoding", transferEncoding(text))
@@ -155,16 +176,26 @@ func (d *Draft) Build() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	var th mail.InlineHeader
-	th.SetContentType("text/plain", map[string]string{"charset": "utf-8"})
-	th.Set("Content-Transfer-Encoding", transferEncoding(text))
-	tw, err := mw.CreateSingleInline(th)
-	if err != nil {
-		return nil, err
-	}
-	io.WriteString(tw, text)
-	if err := tw.Close(); err != nil {
-		return nil, err
+	if d.HTML != "" {
+		iw, err := mw.CreateInline()
+		if err != nil {
+			return nil, err
+		}
+		if err := d.writeAlternatives(iw, text); err != nil {
+			return nil, err
+		}
+	} else {
+		var th mail.InlineHeader
+		th.SetContentType("text/plain", map[string]string{"charset": "utf-8"})
+		th.Set("Content-Transfer-Encoding", transferEncoding(text))
+		tw, err := mw.CreateSingleInline(th)
+		if err != nil {
+			return nil, err
+		}
+		io.WriteString(tw, text)
+		if err := tw.Close(); err != nil {
+			return nil, err
+		}
 	}
 	for _, f := range d.Files {
 		var ah mail.AttachmentHeader
@@ -190,6 +221,27 @@ func (d *Draft) Build() ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// writeAlternatives writes the text and HTML versions, plain text first
+// as RFC 2046 asks (clients show the last one they understand).
+func (d *Draft) writeAlternatives(iw *mail.InlineWriter, text string) error {
+	for _, p := range []struct{ ctype, body string }{{"text/plain", text}, {"text/html", d.HTML}} {
+		var ph mail.InlineHeader
+		ph.SetContentType(p.ctype, map[string]string{"charset": "utf-8"})
+		ph.Set("Content-Transfer-Encoding", transferEncoding(p.body))
+		pw, err := iw.CreatePart(ph)
+		if err != nil {
+			return err
+		}
+		if _, err := io.WriteString(pw, p.body); err != nil {
+			return err
+		}
+		if err := pw.Close(); err != nil {
+			return err
+		}
+	}
+	return iw.Close()
 }
 
 // transferEncoding keeps plain ASCII text readable in the raw message and

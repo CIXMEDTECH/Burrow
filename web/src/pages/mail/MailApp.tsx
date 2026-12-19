@@ -1,5 +1,5 @@
 import {
-  Archive, Ellipsis, FileText, Flag, Folder as FolderIcon, FolderPlus, Forward, Inbox, LayoutGrid, LogOut, Mail, MailOpen, Menu, OctagonAlert, Paperclip, PencilLine, Plus, RefreshCw, Reply, Send, Trash2, UserRound, X,
+  Archive, DoorOpen, Ellipsis, FileText, Flag, Folder as FolderIcon, FolderPlus, Forward, Inbox, LayoutGrid, LogOut, Mail, MailOpen, Menu, OctagonAlert, Paperclip, PencilLine, Plus, RefreshCw, Reply, Send, Trash2, Undo2, UserRound, X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
@@ -7,10 +7,10 @@ import { Meter } from "@/components/Meter";
 import { Button, Confirm, Dialog, Empty, ErrorText, SearchField, Spinner, TextField, cn, useToast } from "@/components/glass";
 import { get, post } from "@/lib/api";
 import {
-  composeFrom, folderDepth, folderLabel, listDate, mailApi, qs, shortName,
-  type Addr, type ComposeInit, type FolderList, type Message, type MessageList, type Role, type Summary,
+  composeFrom, folderDepth, folderLabel, listDate, mailApi, newCompose, qs, shortName,
+  type Addr, type ComposeInit, type FolderList, type MailPrefs, type Message, type MessageList, type Role, type Summary,
 } from "@/lib/mail";
-import { MeContext, useLoadMe, useMe } from "@/lib/session";
+import { MeContext, useLoadMe, useMe, type Me } from "@/lib/session";
 import { usePoll } from "@/lib/useAsync";
 import { Logo } from "@/pages/Shell";
 import { Compose } from "./Compose";
@@ -60,6 +60,8 @@ function Mailbox() {
   const [checked, setChecked] = useState<Set<number>>(new Set());
   const [compose, setCompose] = useState<ComposeInit | null>(null);
   const [identities, setIdentities] = useState<Addr[]>([]);
+  const [prefs, setPrefs] = useState<MailPrefs>({ signature: "", format: "markdown" });
+  const inside = !!me.impersonation;
   const [drawer, setDrawer] = useState(false);
   const [dialog, setDialog] = useState<"" | "new" | "rename" | "delete" | "empty">("");
   const reqID = useRef(0);
@@ -104,6 +106,7 @@ function Mailbox() {
   useEffect(() => {
     loadFolders();
     get<Addr[]>("/api/mail/identities").then(setIdentities).catch(() => {});
+    get<MailPrefs>("/api/mail/prefs").then(setPrefs).catch(() => {});
   }, [loadFolders]);
 
   useEffect(() => {
@@ -219,10 +222,10 @@ function Mailbox() {
       case "reply":
       case "replyAll":
       case "forward":
-        setCompose(composeFrom(a, m, mine));
+        setCompose(composeFrom(a, m, mine, prefs));
         return;
       case "edit":
-        setCompose(composeFrom("draft", m, mine));
+        setCompose(composeFrom("draft", m, mine, prefs));
         return;
       case "delete":
         return remove(one);
@@ -262,7 +265,7 @@ function Mailbox() {
         icon={<PencilLine size={18} />}
         onClick={() => {
           setDrawer(false);
-          setCompose({ mode: "new", to: "", cc: "", bcc: "", subject: "", text: "", attachments: [] });
+          setCompose(newCompose(prefs));
         }}
       >
         写邮件
@@ -313,6 +316,20 @@ function Mailbox() {
             <Meter used={fl.used_bytes} total={fl.quota_bytes} />
           </div>
         )}
+        {inside ? (
+          <button
+            type="button"
+            onClick={leaveMailbox}
+            className="flex min-h-10 items-center gap-3 rounded-[12px] px-3 py-1.5 text-left text-[15px] font-medium text-label-2 hover:bg-black/[0.04] hover:text-label"
+          >
+            <Undo2 size={18} aria-hidden />
+            <span className="flex min-w-0 flex-col leading-tight">
+              <span>返回管理后台</span>
+              <span className="truncate text-[12px] font-normal text-label-2">{me.impersonation!.actor}</span>
+            </span>
+          </button>
+        ) : (
+          <>
         <Link to="/account" className="flex min-h-10 items-center gap-3 rounded-[12px] px-3 py-1.5 text-[15px] font-medium text-label-2 hover:bg-black/[0.04] hover:text-label">
           <UserRound size={18} aria-hidden />
           <span className="flex min-w-0 flex-col leading-tight">
@@ -337,6 +354,8 @@ function Mailbox() {
           <LogOut size={18} aria-hidden />
           退出登录
         </button>
+          </>
+        )}
       </div>
     </nav>
   );
@@ -346,8 +365,10 @@ function Mailbox() {
   const sel = [...checked];
 
   return (
-    <div className="flex h-full">
-      <aside className="glass fixed inset-y-3 left-3 z-30 hidden w-[232px] rounded-[22px] lg:block">{sidebar}</aside>
+    <div className="flex h-full flex-col">
+      {inside && <InsideBanner me={me} />}
+    <div className="relative flex min-h-0 flex-1">
+      <aside className="glass absolute inset-y-3 left-3 z-30 hidden w-[232px] rounded-[22px] lg:block">{sidebar}</aside>
       {drawer && (
         <div className="fixed inset-0 z-40 lg:hidden" onClick={() => setDrawer(false)}>
           <div className="absolute inset-0 bg-black/15" />
@@ -368,7 +389,7 @@ function Mailbox() {
             iconOnly
             aria-label="写邮件"
             icon={<PencilLine size={18} />}
-            onClick={() => setCompose({ mode: "new", to: "", cc: "", bcc: "", subject: "", text: "", attachments: [] })}
+            onClick={() => setCompose(newCompose(prefs))}
           />
         </div>
 
@@ -432,7 +453,7 @@ function Mailbox() {
                       onOpen={() => {
                         if (folder?.role === "drafts") {
                           get<Message>(`/api/mail/message?${qs({ folder: folderName, uid: m.uid, peek: 1 })}`)
-                            .then((full) => setCompose(composeFrom("draft", full, mine)))
+                            .then((full) => setCompose(composeFrom("draft", full, mine, prefs)))
                             .catch((e) => toast(e.message, "fail"));
                           return;
                         }
@@ -486,7 +507,8 @@ function Mailbox() {
                 onAction={onAction}
                 onMove={(to, m) => moveTo([m.uid], to, `已移到“${folderLabel(folders.find((f) => f.name === to) ?? { name: to, role: "" })}”`)}
                 onLoaded={(m) => {
-                  if (!list?.messages.find((x) => x.uid === m.uid)?.seen) {
+                  // An admin inside the mailbox leaves messages unread.
+                  if (!inside && !list?.messages.find((x) => x.uid === m.uid)?.seen) {
                     patch([m.uid], { seen: true });
                     loadFolders();
                   }
@@ -564,6 +586,42 @@ function Mailbox() {
       >
         {folder?.total ?? 0} 封邮件会被彻底删除，不能恢复。
       </Confirm>
+    </div>
+    </div>
+  );
+}
+
+/** Ends an admin's visit to this mailbox and goes back to the admin console. */
+async function leaveMailbox() {
+  try {
+    const r = await post<{ restored: boolean; is_admin?: boolean }>("/api/auth/leave");
+    window.location.assign(r.restored ? (r.is_admin ? "/mailboxes" : "/mail") : "/login");
+  } catch {
+    window.location.assign("/login");
+  }
+}
+
+/** Always on screen while an admin is inside someone else's mailbox. */
+function InsideBanner({ me }: { me: Me }) {
+  const imp = me.impersonation!;
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now() / 1000), 20000);
+    return () => clearInterval(t);
+  }, []);
+  const left = Math.max(0, Math.round((imp.expires_at - now) / 60));
+  const remain = left <= 0 ? "已到期" : left >= 60 ? `还剩 ${Math.floor(left / 60)} 小时 ${left % 60} 分` : `还剩 ${left} 分钟`;
+  return (
+    <div role="status" className="relative z-30 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-warning/40 bg-[#fff6e0] px-4 py-2 text-[13px] text-warning-text">
+      <DoorOpen size={16} aria-hidden className="shrink-0" />
+      <p className="min-w-0 flex-1">
+        <span className="font-semibold">你正在查看 {me.address} 的邮箱</span>
+        <span className="max-sm:hidden">（管理员 {imp.actor}）· 打开邮件不会标为已读 · 所有操作都会记录</span> · {remain}
+        {!me.active && " · 这个邮箱已停用"}
+      </p>
+      <Button size="sm" variant="glass" icon={<Undo2 size={14} />} onClick={leaveMailbox}>
+        返回管理后台
+      </Button>
     </div>
   );
 }

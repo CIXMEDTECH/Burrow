@@ -43,6 +43,10 @@ func (s *Server) mailRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/mail/send", u(s.handleMailSend))
 	mux.HandleFunc("POST /api/mail/drafts", u(s.handleMailDraft))
 	mux.HandleFunc("POST /api/mail/uploads", u(s.handleMailUpload))
+	mux.HandleFunc("POST /api/mail/preview", u(s.handleMailPreview))
+	mux.HandleFunc("GET /api/mail/prefs", u(s.handleMailPrefs))
+	mux.HandleFunc("PUT /api/mail/prefs", s.requireOwner(s.handleMailPrefsUpdate))
+	mux.HandleFunc("GET /api/mail/contacts", u(s.handleMailContacts))
 	mux.HandleFunc("DELETE /api/mail/uploads/{id}", u(s.handleMailUploadDelete))
 }
 
@@ -153,6 +157,7 @@ func (s *Server) handleMailFolderCreate(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, err)
 		return
 	}
+	s.audit(r, store.AuditFolder, "新建文件夹 "+strings.TrimSpace(in.Name))
 	writeJSON(w, map[string]any{"ok": true})
 }
 
@@ -192,6 +197,7 @@ func (s *Server) handleMailFolderRename(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, err)
 		return
 	}
+	s.audit(r, store.AuditFolder, "把文件夹 "+f.Name+" 改名为 "+strings.TrimSpace(in.NewName))
 	writeJSON(w, map[string]any{"ok": true})
 }
 
@@ -227,6 +233,7 @@ func (s *Server) handleMailFolderDelete(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+	s.audit(r, store.AuditFolder, "删除文件夹 "+f.Name+"（连同里面的邮件）")
 	writeJSON(w, map[string]any{"ok": true})
 }
 
@@ -245,9 +252,13 @@ func (s *Server) handleMailFolderEmpty(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "只能清空“已删除”和“垃圾邮件”")
 		return
 	}
+	st, _ := s.App.Mail.Status(r.Context(), f.ID)
 	if err := s.App.Mail.EmptyFolder(r.Context(), f); err != nil {
 		writeErr(w, err)
 		return
+	}
+	if st != nil {
+		s.audit(r, store.AuditDelete, fmt.Sprintf("清空 %s（%d 封，彻底删除）", f.Name, st.Messages))
 	}
 	writeJSON(w, map[string]any{"ok": true})
 }
@@ -392,7 +403,12 @@ func (s *Server) handleMailMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg := webmail.Parse(raw)
-	if !sm.Has(imap.FlagSeen) && q.Get("peek") != "1" {
+	// An admin looking into someone else's mailbox leaves messages unread.
+	peek := q.Get("peek") == "1" || actorFrom(r) != nil
+	if actorFrom(r) != nil {
+		s.audit(r, store.AuditRead, auditMessage(f.Name, msg.Subject, msg.From))
+	}
+	if !sm.Has(imap.FlagSeen) && !peek {
 		if err := s.App.Mail.UpdateFlags(r.Context(), f, []imap.UID{sm.UID}, []imap.Flag{imap.FlagSeen}, nil); err == nil {
 			sm.Flags = append(sm.Flags, imap.FlagSeen)
 		}
@@ -413,6 +429,7 @@ func (s *Server) handleMailMessage(w http.ResponseWriter, r *http.Request) {
 		"has_html":       msg.HTML != "",
 		"remote_content": remote,
 		"attachments":    msg.Attachments,
+		"compose_format": composeFormatOf(raw),
 	})
 }
 
@@ -469,6 +486,7 @@ func (s *Server) handleMailRaw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	env := webmail.ParseEnvelope(webmail.HeaderOf(raw))
+	s.audit(r, store.AuditRaw, "下载原始邮件："+auditMessage(q.Get("folder"), env.Subject, env.From))
 	name := strings.TrimSpace(env.Subject)
 	if name == "" {
 		name = "邮件"
@@ -496,6 +514,7 @@ func (s *Server) handleMailPart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "找不到这个附件", http.StatusNotFound)
 		return
 	}
+	s.audit(r, store.AuditRaw, "下载附件 "+a.Filename+"（"+folderOr(q.Get("folder"))+"）")
 	h := w.Header()
 	// Always a download: an HTML or SVG attachment must never be shown
 	// as a page of this site.
@@ -589,6 +608,7 @@ func (s *Server) handleMailMove(w http.ResponseWriter, r *http.Request) {
 		writeMailErr(w, err)
 		return
 	}
+	s.audit(r, store.AuditMove, fmt.Sprintf("%d 封：%s → %s", len(in.imapUIDs()), f.Name, dest.Name))
 	writeJSON(w, map[string]any{"ok": true})
 }
 
@@ -612,6 +632,7 @@ func (s *Server) handleMailDelete(w http.ResponseWriter, r *http.Request) {
 			writeMailErr(w, err)
 			return
 		}
+		s.audit(r, store.AuditDelete, fmt.Sprintf("彻底删除 %d 封（%s）", len(in.imapUIDs()), f.Name))
 		writeJSON(w, map[string]any{"ok": true, "permanent": true})
 		return
 	}
@@ -619,6 +640,7 @@ func (s *Server) handleMailDelete(w http.ResponseWriter, r *http.Request) {
 		writeMailErr(w, err)
 		return
 	}
+	s.audit(r, store.AuditDelete, fmt.Sprintf("%d 封移到“已删除”（%s）", len(in.imapUIDs()), f.Name))
 	writeJSON(w, map[string]any{"ok": true, "permanent": false})
 }
 
@@ -658,6 +680,7 @@ type composeIn struct {
 	Bcc         []string    `json:"bcc"`
 	Subject     string      `json:"subject"`
 	Text        string      `json:"text"`
+	Format      string      `json:"format"` // "markdown" or "plain" (default)
 	Attachments []attachRef `json:"attachments"`
 	ReplyTo     *msgRef     `json:"reply_to"`
 	Forward     *msgRef     `json:"forward"`
@@ -681,6 +704,15 @@ func (s *Server) buildDraft(r *http.Request, in *composeIn, draft bool) (*webmai
 	d := &webmail.Draft{Subject: strings.TrimSpace(in.Subject), Text: in.Text}
 	if len(d.Subject) > 900 {
 		d.Subject = d.Subject[:900]
+	}
+	if in.Format == store.FormatMarkdown && strings.TrimSpace(in.Text) != "" {
+		d.HTML = webmail.MarkdownToHTML(in.Text)
+	}
+	if draft {
+		d.ComposeFormat = store.FormatPlain
+		if in.Format == store.FormatMarkdown {
+			d.ComposeFormat = store.FormatMarkdown
+		}
 	}
 	from := strings.ToLower(strings.TrimSpace(in.From))
 	if from == "" {
@@ -803,7 +835,12 @@ func (s *Server) handleMailSend(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	s.App.Events.Info("smtp", "%s 通过网页发信 → %s", d.From.Address, strings.Join(rcpts, ", "))
+	if actor := actorFrom(r); actor != nil {
+		s.App.Events.Info("smtp", "管理员 %s 以 %s 的身份通过网页发信 → %s", actor.Address(), d.From.Address, strings.Join(rcpts, ", "))
+		s.audit(r, store.AuditSend, fmt.Sprintf("“%s” → %s", subjectOr(d.Subject), strings.Join(rcpts, ", ")))
+	} else {
+		s.App.Events.Info("smtp", "%s 通过网页发信 → %s", d.From.Address, strings.Join(rcpts, ", "))
+	}
 
 	// Everything below is bookkeeping: the message is already on its way.
 	if sent, err := s.App.Mail.FolderBySpecialUse(ctx, mb.ID, imap.MailboxAttrSent); err == nil {
@@ -873,6 +910,9 @@ func (s *Server) handleMailDraft(w http.ResponseWriter, r *http.Request) {
 	if in.DraftUID > 0 && imap.UID(in.DraftUID) != res.UID {
 		s.App.Mail.RemoveMessages(ctx, drafts, []imap.UID{imap.UID(in.DraftUID)})
 	}
+	if in.DraftUID == 0 {
+		s.audit(r, store.AuditDraft, "“"+subjectOr(d.Subject)+"”")
+	}
 	for _, a := range in.Attachments {
 		if a.Upload != "" {
 			s.removeUpload(mb.ID, a.Upload)
@@ -886,4 +926,29 @@ func (s *Server) handleMailDraft(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, map[string]any{"ok": true, "uid": uint32(res.UID), "folder": drafts.Name, "attachments": atts})
+}
+
+// ---- audit helpers ----
+
+func subjectOr(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "（无主题）"
+	}
+	return s
+}
+
+func folderOr(name string) string {
+	if name == "" {
+		return "INBOX"
+	}
+	return name
+}
+
+func auditMessage(folder, subject string, from *webmail.Address) string {
+	out := folderOr(folder) + " · “" + subjectOr(subject) + "”"
+	if from != nil && from.Address != "" {
+		out += " · 来自 " + from.Address
+	}
+	return out
 }

@@ -1,10 +1,11 @@
-import { Plus, ShieldCheck, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { DoorOpen, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import { useEffect, useState } from "react";
 import { ClientSetup } from "@/components/ClientSetup";
 import { Meter } from "@/components/Meter";
-import { Button, Card, Confirm, CopyButton, Dialog, Empty, ErrorText, Spinner, StatusBadge, TextField, useToast } from "@/components/glass";
-import { del, get, post } from "@/lib/api";
-import { relative } from "@/lib/format";
+import { Button, Card, Confirm, CopyButton, Dialog, Empty, ErrorText, Segmented, Spinner, StatusBadge, TextField, useToast } from "@/components/glass";
+import { del, get, post, put } from "@/lib/api";
+import { relative, time } from "@/lib/format";
+import type { ComposeFormat, MailPrefs } from "@/lib/mail";
 import { useMe } from "@/lib/session";
 import type { AppPassword } from "@/lib/types";
 import { useAsync } from "@/lib/useAsync";
@@ -17,12 +18,14 @@ export function Account() {
       <PageHeader title="我的账户" subtitle={me.address} />
       <div className="flex flex-col gap-6">
         <Profile />
+        <Writing />
         <Card title="设置邮件 App">
           <ClientSetup />
         </Card>
         <TwoFactor />
         <AppPasswords />
         <Password />
+        <AdminAccess />
       </div>
     </>
   );
@@ -63,6 +66,116 @@ function Profile() {
           <Meter used={me.used_bytes} total={me.quota_bytes} />
         </div>
       </form>
+    </Card>
+  );
+}
+
+/** Signature and default format for mail written on the web. */
+function Writing() {
+  const toast = useToast();
+  const { data, error, setData } = useAsync(() => get<MailPrefs>("/api/mail/prefs"));
+  const [sig, setSig] = useState("");
+  const [format, setFormat] = useState<ComposeFormat>("markdown");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (data) {
+      setSig(data.signature);
+      setFormat(data.format);
+    }
+  }, [data]);
+  const dirty = !!data && (sig.trim() !== data.signature || format !== data.format);
+  return (
+    <Card title="写邮件">
+      <ErrorText>{error}</ErrorText>
+      {!data ? (
+        <Spinner />
+      ) : (
+        <form
+          className="flex flex-col gap-4"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setBusy(true);
+            try {
+              const r = await put<MailPrefs>("/api/mail/prefs", { signature: sig, format });
+              setData(r);
+              toast("已保存");
+            } catch (e: any) {
+              toast(e.message, "fail");
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[13px] font-medium text-label-2">默认格式</span>
+            <div>
+              <Segmented
+                label="默认格式"
+                value={format}
+                onChange={setFormat}
+                options={[
+                  { value: "markdown", label: "Markdown" },
+                  { value: "plain", label: "纯文本" },
+                ]}
+              />
+            </div>
+            <p className="text-[13px] text-label-2">
+              {format === "markdown"
+                ? "可以用 **粗体**、- 列表、> 引用等写法排版，发出去是排好版的邮件，同时附带原文，老客户端也能看。"
+                : "只发纯文本，不排版。写邮件时随时可以切换。"}
+            </p>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="sig" className="text-[13px] font-medium text-label-2">
+              签名
+            </label>
+            <textarea
+              id="sig"
+              rows={4}
+              value={sig}
+              onChange={(e) => setSig(e.target.value)}
+              placeholder={"例如：\n小红\n产品部 · 138 0000 0000"}
+              className="w-full resize-y rounded-[12px] border border-[#d8d8de] bg-white px-3 py-2 text-[15px] leading-relaxed outline-none placeholder:text-label-3 focus:border-accent focus:shadow-[0_0_0_3px_rgb(50_145_255/0.2)]"
+            />
+            <p className="text-[13px] text-label-2">新邮件、回复和转发会自动带上，放在引用的原文上面，前面加一行“-- ”。支持 Markdown。</p>
+          </div>
+          <div>
+            <Button type="submit" variant="primary" loading={busy} disabled={!dirty}>
+              保存
+            </Button>
+          </div>
+        </form>
+      )}
+    </Card>
+  );
+}
+
+/** Admin visits to this mailbox, when the admins show them. */
+function AdminAccess() {
+  const { data } = useAsync(() => get<{ shown: boolean; visits: { ts: number; actor: string; detail: string }[] }>("/api/account/admin-access"));
+  if (!data?.shown) return null;
+  return (
+    <Card title="管理员访问记录" padded={false}>
+      <p className="px-4 pt-1 pb-3 text-[13px] text-label-2">管理员可以从后台进入你的邮箱，每次都会记在这里（显示最近 50 次）。</p>
+      {!data.visits.length ? (
+        <Empty title="管理员没有进入过你的邮箱" />
+      ) : (
+        <ul className="divide-y divide-separator border-t border-separator">
+          {data.visits.map((v) => (
+            <li key={v.ts + v.actor} className="flex items-start gap-3 px-4 py-3">
+              <DoorOpen size={16} className="mt-1 shrink-0 text-label-2" aria-hidden />
+              <div className="min-w-0">
+                <p className="text-[15px]">
+                  <span className="font-medium break-all">{v.actor}</span> 进入了你的邮箱
+                </p>
+                <p className="text-[13px] text-label-2">
+                  {time(v.ts)}（{relative(v.ts)}）· {v.detail}
+                </p>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
     </Card>
   );
 }

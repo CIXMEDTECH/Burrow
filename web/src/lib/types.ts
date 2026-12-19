@@ -167,6 +167,24 @@ export type Settings = {
   db_driver: string;
   proxy_mode: ProxyMode;
   trusted_proxies: string;
+  /** Users see admin visits to their mailbox on their account page. */
+  show_admin_access: boolean;
+};
+
+export type AuditAction = "enter" | "leave" | "read" | "send" | "draft" | "move" | "delete" | "folder" | "raw";
+
+/** One thing an admin did inside someone else's mailbox. */
+export type AuditEntry = {
+  id: number;
+  ts: number;
+  actor_id: number;
+  actor: string;
+  target_id: number;
+  target: string;
+  visit: string;
+  action: AuditAction;
+  detail: string;
+  ip: string;
 };
 
 export type SystemInfo = {

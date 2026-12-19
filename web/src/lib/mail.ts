@@ -69,7 +69,14 @@ export type Message = {
   has_html: boolean;
   remote_content: boolean;
   attachments: Attachment[];
+  /** How a draft was written ("" for mail from elsewhere). */
+  compose_format: ComposeFormat | "";
 };
+
+export type ComposeFormat = "markdown" | "plain";
+
+/** The user's own settings for writing mail. */
+export type MailPrefs = { signature: string; format: ComposeFormat };
 
 /** An attachment of a message being written: a fresh upload or a part of a stored message. */
 export type ComposeAttachment = {
@@ -87,6 +94,7 @@ export type MsgRef = { folder: string; uid: number };
 
 export type ComposeInit = {
   mode: "new" | "reply" | "replyAll" | "forward" | "draft";
+  format: ComposeFormat;
   from?: string;
   to: string;
   cc: string;
@@ -207,8 +215,21 @@ function quote(text: string): string {
 
 const lower = (s: string) => s.toLowerCase();
 
+/** The signature block, after the standard "-- " separator line. */
+export function signatureBlock(sig: string): string {
+  return sig.trim() ? `-- \n${sig.trim()}` : "";
+}
+
+/** A new, empty message with the user's signature. */
+export function newCompose(prefs: MailPrefs): ComposeInit {
+  const sig = signatureBlock(prefs.signature);
+  return { mode: "new", format: prefs.format, to: "", cc: "", bcc: "", subject: "", text: sig ? `\n\n${sig}` : "", attachments: [] };
+}
+
 /** Builds the compose form for a reply, reply-all, forward or an opened draft. */
-export function composeFrom(mode: ComposeInit["mode"], m: Message, mine: string[]): ComposeInit {
+export function composeFrom(mode: ComposeInit["mode"], m: Message, mine: string[], prefs: MailPrefs): ComposeInit {
+  const sig = signatureBlock(prefs.signature);
+  const withSig = (rest: string) => (sig ? `\n\n${sig}\n\n${rest}` : `\n\n${rest}`);
   const me = new Set(mine.map(lower));
   const ref = { folder: m.folder, uid: m.uid };
   // Answer from the address the message was sent to, if it is one of ours.
@@ -216,6 +237,7 @@ export function composeFrom(mode: ComposeInit["mode"], m: Message, mine: string[
   if (mode === "draft") {
     return {
       mode,
+      format: m.compose_format || "plain",
       from: m.from?.address,
       to: fmtAddrs(m.to),
       cc: fmtAddrs(m.cc),
@@ -239,12 +261,13 @@ export function composeFrom(mode: ComposeInit["mode"], m: Message, mine: string[
     ].join("\n");
     return {
       mode,
+      format: prefs.format,
       from: to,
       to: "",
       cc: "",
       bcc: "",
       subject: forwardSubject(m.subject),
-      text: `\n\n${head}\n\n${m.text}`,
+      text: withSig(`${head}\n\n${m.text}`),
       attachments: m.attachments.filter((a) => !a.inline).map((a) => ({ key: `${m.uid}-${a.part}`, filename: a.filename, size: a.size, folder: m.folder, uid: m.uid, part: a.part })),
       forward: ref,
     };
@@ -266,12 +289,13 @@ export function composeFrom(mode: ComposeInit["mode"], m: Message, mine: string[
   }
   return {
     mode,
+    format: prefs.format,
     from: to,
     to: fmtAddrs(primary),
     cc: fmtAddrs(cc),
     bcc: "",
     subject: replySubject(m.subject),
-    text: `\n\n${fullDate(m.date)}，${m.from ? fmtAddr(m.from) : "对方"} 写道：\n${quote(m.text)}\n`,
+    text: withSig(`${fullDate(m.date)}，${m.from ? fmtAddr(m.from) : "对方"} 写道：\n${quote(m.text)}\n`),
     attachments: [],
     replyTo: ref,
   };

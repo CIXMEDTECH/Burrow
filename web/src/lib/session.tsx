@@ -11,6 +11,9 @@ export type Me = {
   totp_enabled: boolean;
   quota_bytes: number;
   used_bytes: number;
+  active: boolean;
+  /** Set while an admin is inside this mailbox from the admin console. */
+  impersonation: { actor: string; actor_name: string; expires_at: number } | null;
 };
 
 export const MeContext = createContext<{ me: Me; reload: () => void } | null>(null);

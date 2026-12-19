@@ -1,5 +1,6 @@
-import { KeyRound, Plus, ShieldCheck, ShieldOff, Trash2 } from "lucide-react";
+import { DoorOpen, KeyRound, Plus, ShieldCheck, ShieldOff, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { Link } from "react-router";
 import { Meter } from "@/components/Meter";
 import { Button, Card, Confirm, CopyButton, Dialog, Empty, ErrorText, SearchField, Select, Spinner, StatusBadge, Switch, TextField, useToast } from "@/components/glass";
 import { del, get, patch, post } from "@/lib/api";
@@ -200,11 +201,18 @@ function EditMailbox({ mb, onClose, onChanged, onPassword }: { mb: Mailbox; onCl
   const [quota, setQuota] = useState(mb.quota_bytes ? String(+(mb.quota_bytes / 2 ** 30).toFixed(2)) : "");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
-  const [confirm, setConfirm] = useState<"" | "delete" | "password" | "2fa">("");
+  const [confirm, setConfirm] = useState<"" | "delete" | "password" | "2fa" | "enter">("");
+  const [reason, setReason] = useState("");
 
-  async function action(kind: "delete" | "password" | "2fa") {
+  async function action(kind: "delete" | "password" | "2fa" | "enter") {
     setBusy(true);
     try {
+      if (kind === "enter") {
+        await post(`/api/admin/mailboxes/${mb.id}/enter`, { reason });
+        // A full page load: everything on screen belongs to the other mailbox now.
+        window.location.assign("/mail");
+        return;
+      }
       if (kind === "delete") {
         await del(`/api/admin/mailboxes/${mb.id}`);
         toast(`已删除 ${mb.address}`);
@@ -280,6 +288,11 @@ function EditMailbox({ mb, onClose, onChanged, onPassword }: { mb: Mailbox; onCl
             <Switch label="启用" checked={active} onChange={setActive} disabled={self} />
           </div>
           <div className="flex flex-wrap gap-2 border-t border-separator pt-4">
+            {!self && (
+              <Button type="button" size="sm" icon={<DoorOpen size={14} />} onClick={() => setConfirm("enter")}>
+                进入邮箱
+              </Button>
+            )}
             <Button type="button" size="sm" icon={<KeyRound size={14} />} onClick={() => setConfirm("password")}>
               重置密码
             </Button>
@@ -297,6 +310,18 @@ function EditMailbox({ mb, onClose, onChanged, onPassword }: { mb: Mailbox; onCl
           <ErrorText>{err}</ErrorText>
         </form>
       </Dialog>
+      <Confirm open={confirm === "enter"} onClose={() => setConfirm("")} title={`进入 ${mb.address}？`} confirmLabel="进入邮箱" loading={busy} onConfirm={() => action("enter")}>
+        <div className="flex flex-col gap-3">
+          <p>你会看到 {mb.address} 的全部邮件，也可以用 TA 的身份发信。</p>
+          <ul className="list-disc space-y-1 pl-5 text-[13px]">
+            <li>打开邮件不会标为已读，对方的未读状态不变。</li>
+            <li>不能改 TA 的密码、两步验证等账户设置。</li>
+            <li>每次打开、下载、发送、移动、删除都会记进<Link to={`/security?mailbox=${mb.id}`} className="font-medium text-accent-strong">访问记录</Link>。</li>
+            <li>2 小时后自动退出，随时可以点顶部的“返回管理后台”。</li>
+          </ul>
+          <TextField label="原因（可选，会写进访问记录）" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="例如：员工离职交接" maxLength={200} />
+        </div>
+      </Confirm>
       <Confirm
         open={confirm === "password"}
         onClose={() => setConfirm("")}

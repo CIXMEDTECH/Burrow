@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { Button, ErrorText, TextField } from "@/components/glass";
-import { post } from "@/lib/api";
+import { get, post } from "@/lib/api";
 import { Logo } from "./Shell";
 
 export function Login() {
@@ -14,6 +14,15 @@ export function Login() {
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const from = (loc.state as any)?.from ?? "/mail";
+
+  // Already signed in, or an admin's visit to another mailbox just ran out
+  // and the admin's own session came back: no need to log in.
+  useEffect(() => {
+    get("/api/me")
+      .then(() => nav(from, { replace: true }))
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();

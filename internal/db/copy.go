@@ -22,7 +22,7 @@ func CopyAll(ctx context.Context, src, dst *DB) error {
 			if err := copyTable(ctx, src, tx, table); err != nil {
 				return fmt.Errorf("copy %s: %w", table, err)
 			}
-			if dst.dialect == Postgres && table != "settings" && table != "web_sessions" {
+			if dst.dialect == Postgres && !NoSerialID[table] {
 				q := fmt.Sprintf("SELECT setval(pg_get_serial_sequence('%s', 'id'), COALESCE((SELECT MAX(id) FROM %s), 0) + 1, false)", table, table)
 				if _, err := tx.Exec(ctx, q); err != nil {
 					return fmt.Errorf("reset sequence %s: %w", table, err)

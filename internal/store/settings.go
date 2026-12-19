@@ -35,6 +35,9 @@ const (
 	// Send over IPv6 when the receiver supports it. Off by default: IPv6
 	// sending needs a matching PTR and AAAA record or mail gets rejected.
 	KeyOutboundIPv6 = "smtp.outbound_ipv6"
+	// Hide from users that an admin opened their mailbox. Off by default:
+	// users see each admin visit on their account page.
+	KeyHideAdminAccess = "security.hide_admin_access"
 )
 
 // Web console access modes.

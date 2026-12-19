@@ -342,6 +342,9 @@ func (s *Server) handleMailboxUpdate(w http.ResponseWriter, r *http.Request) {
 	if !mb.Active {
 		s.App.Store.DeleteWebSessionsFor(ctx, mb.ID)
 	}
+	if wasAdmin && !(mb.IsAdmin() && mb.Active) {
+		s.App.Store.DeleteActorSessions(ctx, mb.ID)
+	}
 	writeJSON(w, mailboxJSON(mb))
 }
 
@@ -598,26 +601,28 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		"db_driver":         s.App.DB.Dialect().String(),
 		"proxy_mode":        st.ProxyMode(),
 		"trusted_proxies":   st.TrustedProxies(),
+		"show_admin_access": !st.GetBool(store.KeyHideAdminAccess),
 	})
 }
 
 func (s *Server) handleSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		MailHost       *string `json:"mail_host"`
-		WebHost        *string `json:"web_host"`
-		MailAliases    *string `json:"mail_host_aliases"`
-		ACMECA         *string `json:"acme_ca"`
-		ACMEEmail      *string `json:"acme_email"`
-		CFToken        *string `json:"cf_token"`
-		MaxMessageMB   *int    `json:"max_message_mb"`
-		DefaultQuotaMB *int    `json:"default_quota_mb"`
-		BanThreshold   *int    `json:"ban_threshold"`
-		BanMinutes     *int    `json:"ban_minutes"`
-		IPv4           *string `json:"ipv4"`
-		IPv6           *string `json:"ipv6"`
-		OutboundIPv6   *bool   `json:"outbound_ipv6"`
-		ProxyMode      *string `json:"proxy_mode"`
-		TrustedProxies *string `json:"trusted_proxies"`
+		MailHost        *string `json:"mail_host"`
+		WebHost         *string `json:"web_host"`
+		MailAliases     *string `json:"mail_host_aliases"`
+		ACMECA          *string `json:"acme_ca"`
+		ACMEEmail       *string `json:"acme_email"`
+		CFToken         *string `json:"cf_token"`
+		MaxMessageMB    *int    `json:"max_message_mb"`
+		DefaultQuotaMB  *int    `json:"default_quota_mb"`
+		BanThreshold    *int    `json:"ban_threshold"`
+		BanMinutes      *int    `json:"ban_minutes"`
+		IPv4            *string `json:"ipv4"`
+		IPv6            *string `json:"ipv6"`
+		OutboundIPv6    *bool   `json:"outbound_ipv6"`
+		ProxyMode       *string `json:"proxy_mode"`
+		TrustedProxies  *string `json:"trusted_proxies"`
+		ShowAdminAccess *bool   `json:"show_admin_access"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		writeErr(w, err)
@@ -757,6 +762,12 @@ func (s *Server) handleSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 			kv[store.KeyOutboundIPv6] = "1"
 		case !on:
 			kv[store.KeyOutboundIPv6] = ""
+		}
+	}
+	if in.ShowAdminAccess != nil {
+		kv[store.KeyHideAdminAccess] = ""
+		if !*in.ShowAdminAccess {
+			kv[store.KeyHideAdminAccess] = "1"
 		}
 	}
 	if err := proxySettings(in.ProxyMode, in.TrustedProxies, kv); err != nil {

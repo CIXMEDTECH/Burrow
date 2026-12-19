@@ -41,6 +41,10 @@ export function Shell() {
       </div>
     );
   }
+  // An admin inside someone else's mailbox only has the mail there.
+  if (me.impersonation) {
+    return <Navigate to="/mail" replace />;
+  }
   // Regular users only have their mail and their account page here.
   if (!me.is_admin && loc.pathname !== "/account") {
     return <Navigate to="/mail" replace />;
